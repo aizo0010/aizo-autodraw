@@ -174,6 +174,7 @@ public partial class MainWindow : Window
 
         // Auto-Color controls
         AutoColorModeCombo.SelectionChanged += (_, _) => UpdateModeVisibility();
+        AutoSkipBgCheck.IsCheckedChanged += (_, _) => UpdateAutoSkipBgState();
         QuantizeSlider.ValueChanged += (_, _) =>
         {
             if (QuantizeCountLabel is not null)
@@ -215,6 +216,7 @@ public partial class MainWindow : Window
         ApplyHumanizeStrength(50);
         ApplyDrawMode(DrawMode.Bot, announce: false);
         UpdateSmartStitchState();
+        UpdateAutoSkipBgState();
         UpdateIntervalMsHint();
         UpdatePresetSelection();
         UpdateModeVisibility();
@@ -437,6 +439,14 @@ public partial class MainWindow : Window
         bool enabled = SmartStitchCheck.IsChecked == true;
         StitchGapInput.IsEnabled = enabled;
         StitchGapRow.Opacity = enabled ? 1.0 : 0.45;
+    }
+
+    private void UpdateAutoSkipBgState()
+    {
+        if (BgToleranceInput is null || BgToleranceRow is null || AutoSkipBgCheck is null) return;
+        bool enabled = AutoSkipBgCheck.IsChecked == true;
+        BgToleranceInput.IsEnabled = enabled;
+        BgToleranceRow.Opacity = enabled ? 1.0 : 0.45;
     }
 
     private void UpdateIntervalMsHint()
@@ -965,14 +975,20 @@ public partial class MainWindow : Window
         };
     }
 
-    private AutoColorOptions ReadAutoColorOptions(DrawSettings drawSettings) =>
-        new()
+    private AutoColorOptions ReadAutoColorOptions(DrawSettings drawSettings)
+    {
+        int bgTol = int.TryParse(BgToleranceInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bt)
+            ? Math.Clamp(bt, 5, 60) : 22;
+
+        return new AutoColorOptions
         {
             Mode = AutoColorModeCombo.SelectedIndex == 0 ? AutoColorMode.PaletteSwatches : AutoColorMode.QuantizeHex,
             QuantizationColors = (int)Math.Round(QuantizeSlider.Value),
             AlphaThreshold = 128,
             SkipNearWhite = SkipWhiteCheck.IsChecked == true,
             WhiteThreshold = (byte)Math.Clamp((int)Math.Round(WhiteThresholdSlider.Value), 180, 255),
+            AutoSkipBackground = AutoSkipBgCheck.IsChecked == true,
+            BackgroundTolerance = bgTol,
             SmoothColors = SmoothColorsCheck.IsChecked == true,
             MinChunkPixels = drawSettings.MinChunkPixels,
             ScanlineStep = drawSettings.ScanlineStep,
@@ -982,6 +998,7 @@ public partial class MainWindow : Window
             PauseBetweenLayers = drawSettings.PauseBetweenLayers,
             Swatches = PaletteSwatches.ToList()
         };
+    }
 
     private bool ProcessCurrentImage(bool showErrors)
     {
@@ -1046,7 +1063,10 @@ public partial class MainWindow : Window
             }
             string etaText = StrokeEngine.FormatDuration(
                 StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count));
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px).");
+            string bgNote = _autoColorResult.AutoSkippedBackgroundPixels > 0 && !string.IsNullOrEmpty(_autoColorResult.DetectedBackgroundHex)
+                ? $" · skipped {_autoColorResult.DetectedBackgroundHex} bg"
+                : "";
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px{bgNote}).");
             return true;
         }
         else

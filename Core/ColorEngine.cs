@@ -176,6 +176,8 @@ public class AutoColorOptions
     public byte AlphaThreshold { get; set; } = 128;
     public bool SkipNearWhite { get; set; } = true;
     public byte WhiteThreshold { get; set; } = 240;
+    public bool AutoSkipBackground { get; set; } = true;
+    public int BackgroundTolerance { get; set; } = 22;
     public bool SmoothColors { get; set; } = false;
     public int MinChunkPixels { get; set; } = 1;
     public int ScanlineStep { get; set; } = 2;
@@ -190,6 +192,8 @@ public class AutoColorResult : IDisposable
 {
     public SKBitmap QuantizedPreview { get; set; } = null!;
     public List<ColorLayer> Layers { get; set; } = new();
+    public string? DetectedBackgroundHex { get; set; }
+    public int AutoSkippedBackgroundPixels { get; set; }
 
     public void Dispose()
     {
@@ -313,6 +317,213 @@ public static class ColorEngine
         return output;
     }
 
+    public static (bool Detected, SKColor BgColor, int SkippedPixels) ApplyBorderBackgroundSkip(
+        byte[] srcR,
+        byte[] srcG,
+        byte[] srcB,
+        bool[] isForeground,
+        int width,
+        int height,
+        int tolerance = 22)
+    {
+        if (width < 3 || height < 3)
+            return (false, SKColors.Empty, 0);
+
+        int tol = Math.Clamp(tolerance, 5, 80);
+        var borderIndices = new List<int>(2 * (width + height));
+        var opaqueBorder = new List<int>(2 * (width + height));
+
+        for (int x = 0; x < width; x++)
+        {
+            int top = x;
+            borderIndices.Add(top);
+            if (isForeground[top]) opaqueBorder.Add(top);
+
+            int bottom = (height - 1) * width + x;
+            borderIndices.Add(bottom);
+            if (isForeground[bottom]) opaqueBorder.Add(bottom);
+        }
+        for (int y = 1; y < height - 1; y++)
+        {
+            int left = y * width;
+            borderIndices.Add(left);
+            if (isForeground[left]) opaqueBorder.Add(left);
+
+            int right = y * width + (width - 1);
+            borderIndices.Add(right);
+            if (isForeground[right]) opaqueBorder.Add(right);
+        }
+
+        if (opaqueBorder.Count == 0)
+            return (false, SKColors.Empty, 0);
+
+        // Cluster opaque border pixels into coarse 16-wide 3D RGB buckets
+        var bucketCounts = new Dictionary<int, int>();
+        foreach (int idx in opaqueBorder)
+        {
+            int key = ((srcR[idx] >> 4) << 8) | ((srcG[idx] >> 4) << 4) | (srcB[idx] >> 4);
+            bucketCounts[key] = bucketCounts.TryGetValue(key, out int c) ? c + 1 : 1;
+        }
+
+        int bestBr = 0, bestBg = 0, bestBb = 0, bestScore = -1;
+        foreach (int key in bucketCounts.Keys)
+        {
+            int br = (key >> 8) & 0xF;
+            int bg = (key >> 4) & 0xF;
+            int bb = key & 0xF;
+            int score = 0;
+            for (int dr = -1; dr <= 1; dr++)
+            {
+                int nr = br + dr;
+                if ((uint)nr > 15u) continue;
+                for (int dg = -1; dg <= 1; dg++)
+                {
+                    int ng = bg + dg;
+                    if ((uint)ng > 15u) continue;
+                    for (int db = -1; db <= 1; db++)
+                    {
+                        int nb = bb + db;
+                        if ((uint)nb > 15u) continue;
+                        int nKey = (nr << 8) | (ng << 4) | nb;
+                        if (bucketCounts.TryGetValue(nKey, out int cnt))
+                            score += cnt;
+                    }
+                }
+            }
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestBr = br;
+                bestBg = bg;
+                bestBb = bb;
+            }
+        }
+
+        long sumR = 0, sumG = 0, sumB = 0;
+        int clusterCount = 0;
+        foreach (int idx in opaqueBorder)
+        {
+            if (Math.Abs((srcR[idx] >> 4) - bestBr) <= 1 &&
+                Math.Abs((srcG[idx] >> 4) - bestBg) <= 1 &&
+                Math.Abs((srcB[idx] >> 4) - bestBb) <= 1)
+            {
+                sumR += srcR[idx];
+                sumG += srcG[idx];
+                sumB += srcB[idx];
+                clusterCount++;
+            }
+        }
+
+        if (clusterCount == 0)
+            return (false, SKColors.Empty, 0);
+
+        byte bgR = (byte)Math.Round(sumR / (double)clusterCount);
+        byte bgG = (byte)Math.Round(sumG / (double)clusterCount);
+        byte bgB = (byte)Math.Round(sumB / (double)clusterCount);
+
+        bool Matches(int idx) =>
+            Math.Abs(srcR[idx] - bgR) <= tol &&
+            Math.Abs(srcG[idx] - bgG) <= tol &&
+            Math.Abs(srcB[idx] - bgB) <= tol;
+
+        int matchedBorder = 0;
+        foreach (int idx in opaqueBorder)
+        {
+            if (Matches(idx)) matchedBorder++;
+        }
+
+        double matchRatio = matchedBorder / (double)opaqueBorder.Count;
+        int[] corners =
+        {
+            0,
+            width - 1,
+            (height - 1) * width,
+            height * width - 1
+        };
+        int matchingCorners = 0;
+        foreach (int cIdx in corners)
+        {
+            if (!isForeground[cIdx] || Matches(cIdx))
+                matchingCorners++;
+        }
+
+        if (matchRatio < 0.35 || (matchingCorners < 2 && matchRatio < 0.50))
+            return (false, SKColors.Empty, 0);
+
+        // Border-seeded 4-neighbor BFS flood-fill strictly outside artwork contours
+        bool[] visited = new bool[width * height];
+        var queue = new Queue<int>(borderIndices.Count * 2);
+        int skipped = 0;
+
+        foreach (int idx in borderIndices)
+        {
+            if (visited[idx]) continue;
+            if (!isForeground[idx])
+            {
+                visited[idx] = true;
+                queue.Enqueue(idx);
+            }
+            else if (Matches(idx))
+            {
+                visited[idx] = true;
+                isForeground[idx] = false;
+                skipped++;
+                queue.Enqueue(idx);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            int cur = queue.Dequeue();
+            int cx = cur % width;
+            int cy = cur / width;
+
+            if (cx > 0)
+            {
+                int n = cur - 1;
+                if (!visited[n] && (!isForeground[n] || Matches(n)))
+                {
+                    visited[n] = true;
+                    if (isForeground[n]) { isForeground[n] = false; skipped++; }
+                    queue.Enqueue(n);
+                }
+            }
+            if (cx + 1 < width)
+            {
+                int n = cur + 1;
+                if (!visited[n] && (!isForeground[n] || Matches(n)))
+                {
+                    visited[n] = true;
+                    if (isForeground[n]) { isForeground[n] = false; skipped++; }
+                    queue.Enqueue(n);
+                }
+            }
+            if (cy > 0)
+            {
+                int n = cur - width;
+                if (!visited[n] && (!isForeground[n] || Matches(n)))
+                {
+                    visited[n] = true;
+                    if (isForeground[n]) { isForeground[n] = false; skipped++; }
+                    queue.Enqueue(n);
+                }
+            }
+            if (cy + 1 < height)
+            {
+                int n = cur + width;
+                if (!visited[n] && (!isForeground[n] || Matches(n)))
+                {
+                    visited[n] = true;
+                    if (isForeground[n]) { isForeground[n] = false; skipped++; }
+                    queue.Enqueue(n);
+                }
+            }
+        }
+
+        var bgColor = new SKColor(bgR, bgG, bgB, 255);
+        return (skipped > 0, bgColor, skipped);
+    }
+
     public static unsafe AutoColorResult GenerateColorLayers(SKBitmap source, AutoColorOptions options)
     {
         if (source is null || source.Width <= 0 || source.Height <= 0)
@@ -366,9 +577,29 @@ public static class ColorEngine
             if (fg) fgCount++;
         }
 
+        string? detectedBgHex = null;
+        int autoSkippedBgPx = 0;
+        if (options.AutoSkipBackground && fgCount > 0)
+        {
+            var (bgDetected, bgColor, bgSkipped) = ApplyBorderBackgroundSkip(
+                srcR, srcG, srcB, isForeground, width, height, options.BackgroundTolerance);
+            if (bgDetected && bgSkipped > 0)
+            {
+                fgCount = Math.Max(0, fgCount - bgSkipped);
+                autoSkippedBgPx = bgSkipped;
+                detectedBgHex = $"#{bgColor.Red:X2}{bgColor.Green:X2}{bgColor.Blue:X2}";
+            }
+        }
+
         if (fgCount == 0)
         {
-            return new AutoColorResult { QuantizedPreview = preview, Layers = new List<ColorLayer>() };
+            return new AutoColorResult
+            {
+                QuantizedPreview = preview,
+                Layers = new List<ColorLayer>(),
+                DetectedBackgroundHex = detectedBgHex,
+                AutoSkippedBackgroundPixels = autoSkippedBgPx
+            };
         }
 
         List<PaletteEntry> palette;
@@ -518,7 +749,9 @@ public static class ColorEngine
         return new AutoColorResult
         {
             QuantizedPreview = preview,
-            Layers = layers
+            Layers = layers,
+            DetectedBackgroundHex = detectedBgHex,
+            AutoSkippedBackgroundPixels = autoSkippedBgPx
         };
     }
 

@@ -15,6 +15,9 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
   - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.
   - **Humanize Strength (`10%–100%`):** Tune realism from **Subtle** (`10%–35%`), **Balanced** (`36%–69%`, default `50%`), to **Organic** (`70%–100%`) directly from either the **AutoColor** or **General** tab.
+- **Lossless Auto-Skip Border Background (`v1.9`)**
+  - **Border Flood-Fill Background Removal:** Automatically detects solid paper or backdrop colors from the outer image edges (gray, cream, off-white, or colored backgrounds) and flood-fills **only outside the artwork contour** — keeping white/light highlights inside your drawing 100% intact and dedicating all K-Means colors strictly to the artwork itself (full-bleed photos/gradients are automatically left untouched).
+  - **Bg Tolerance (`5–60`, default `22`):** Adjustable directly in **AutoColor → Optimization & Speed** to handle paper grain or JPEG shading around outer edges.
 - **Lossless Short-Stroke Stitching, Wall-Clock Pacing & Live ETA (`v1.8`)**
   - **Smart Stitch Tiny Strokes (Lossless):** Combines 8-neighbor orthogonal-first DFS, lossless same-color retrace bridging, and micro-gap stitching (`Stitch Gap (px)` `0–4`, default `2`) to merge fractured 1–20 pt fragments into smooth strokes — **5×–10× faster** with the same crisp DFS visual quality and zero blank-canvas streaks.
   - **Wall-Clock Free Draw Pacing & Adaptive Lerp:** Subtracts active stroke draw time from the 1s Roblox *Free Draw!* rate window (keeping a safe `220 ms` post-`LeftUp` floor) and adapts cursor travel speed to hop distance so short jumps stay snappy without triggering speed warnings.

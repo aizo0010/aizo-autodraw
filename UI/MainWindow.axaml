@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.8" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.9" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -380,6 +380,18 @@
                 <Border Classes="Card">
                   <StackPanel Spacing="6">
                     <TextBlock Text="Optimization &amp; Speed" FontWeight="SemiBold" FontSize="12.5"/>
+                    <StackPanel Spacing="4">
+                      <CheckBox Name="AutoSkipBgCheck" IsChecked="True" FontSize="12"
+                                Content="Auto-skip border background (lossless)"
+                                ToolTip.Tip="Detects the outer paper/backdrop color from the image edges and flood-fills only outside the artwork — protects highlights inside your drawing while skipping gray/colored backgrounds."/>
+                      <Grid Name="BgToleranceRow" ColumnDefinitions="Auto,6,48,8,*" Margin="20,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0" Classes="Muted" Text="Bg Tolerance" VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="2" Name="BgToleranceInput" Text="22" MinHeight="24" Padding="4,2"
+                                 FontSize="11.5" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                                 ToolTip.Tip="Background color tolerance (5-60, default 22): How much paper grain variation around the outer border to skip. Lower = stricter; higher skips uneven paper backgrounds."/>
+                        <TextBlock Grid.Column="4" Classes="SubHint" Text="5-60 · keeps inside intact" VerticalAlignment="Center"/>
+                      </Grid>
+                    </StackPanel>
                     <CheckBox Name="SkipWhiteCheck" IsChecked="True" FontSize="12"
                               Content="Skip white / background"
                               ToolTip.Tip="Skip white and near-white background pixels so AutoDraw doesn't waste time painting blank canvas."/>
