@@ -15,6 +15,12 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
   - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.
   - **Humanize Strength (`10%–100%`):** Tune realism from **Subtle** (`10%–35%`), **Balanced** (`36%–69%`, default `50%`), to **Organic** (`70%–100%`) directly from either the **AutoColor** or **General** tab.
+- **Auto-Save Settings, Profiles, Custom Hotkeys & Update Check (`v2.0`)**
+  - **Auto-Saved Settings & Named Profiles:** Automatically saves all settings (mode, timing, stitching, background skip, hotkeys, Hex macro, and swatches) across restarts, plus built-in & custom **Config Profiles** (*Free Draw Full Color*, *Free Draw Sketch*, *MS Paint Turbo*).
+  - **Upgraded Live Progress HUD & Skip-Layer Hotkey:** Displays a non-activating live progress bar, overall `%`, real-time remaining ETA (`48% · ~4m 15s left`), and a **Skip Current Layer** hotkey (`]` by default) to jump straight to the next color mid-draw.
+  - **Per-Layer ETA, Hide Tiny Layers, Merge Similar Colors & Resume:** See exact estimated draw time for each layer in the **Layers** tab, uncheck tiny `<30 px` noise layers in one click, merge nearly identical color shades, and click **Resume** to pick up where an interrupted draw stopped.
+  - **One-Click `Fit 300px` Resize:** Instantly scales oversized images to the 300 px sweet spot for fast, crisp Roblox *Free Draw!* artwork.
+  - **Custom Hotkeys & Quiet GitHub Update Check:** Click any hotkey in **General → Custom Hotkeys** to rebind Start, Pause, Stop, or Skip Layer, and get a subtle title-bar badge when a newer release is posted on GitHub.
 - **Lossless Auto-Skip Border Background (`v1.9`)**
   - **Border Flood-Fill Background Removal:** Automatically detects solid paper or backdrop colors from the outer image edges (gray, cream, off-white, or colored backgrounds) and flood-fills **only outside the artwork contour** — keeping white/light highlights inside your drawing 100% intact and dedicating all K-Means colors strictly to the artwork itself (full-bleed photos/gradients are automatically left untouched).
   - **Bg Tolerance (`5–60`, default `22`):** Adjustable directly in **AutoColor → Optimization & Speed** to handle paper grain or JPEG shading around outer edges.
@@ -72,10 +78,11 @@ bin\Release\net8.0-windows\AizoAutoDraw.exe
 
 ### Hotkeys
 
-| Action | Key |
+| Action | Default Key (Customizable in General) |
 | --- | --- |
 | Start Drawing | `Left Shift` |
 | Pause / Resume | `\` (Backslash) |
+| Skip Current Layer | `]` (Right Bracket) |
 | Emergency Stop / Cancel | `Left Alt` |
 
 ---

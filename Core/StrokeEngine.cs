@@ -52,15 +52,35 @@ public class DrawSettings
     public bool PauseBetweenLayers { get; set; } = false;
 }
 
+public sealed class DrawProgress
+{
+    public double Percent { get; init; }
+    public string Headline { get; init; } = string.Empty;
+    public string Detail { get; init; } = string.Empty;
+    public string RemainingEta { get; init; } = string.Empty;
+}
+
 public static class StrokeEngine
 {
     public static volatile bool IsRunning;
     public static volatile bool IsPaused;
+    public static volatile bool SkipCurrentLayerRequested;
     private static volatile bool _haltRequested;
+
+    public static KeyCode PauseHotkey { get; set; } = KeyCode.VcBackslash;
+    public static KeyCode StopHotkey { get; set; } = KeyCode.VcLeftAlt;
+    public static KeyCode SkipLayerHotkey { get; set; } = KeyCode.VcCloseBracket;
 
     public static void Halt()
     {
         _haltRequested = true;
+        IsPaused = false;
+        SkipCurrentLayerRequested = false;
+    }
+
+    public static void RequestSkipLayer()
+    {
+        SkipCurrentLayerRequested = true;
         IsPaused = false;
     }
 
@@ -1318,7 +1338,9 @@ public static class StrokeEngine
         DrawSettings settings,
         string? layerHeader = null,
         Action<string>? onStatus = null,
-        bool manageHotkeys = true)
+        bool manageHotkeys = true,
+        Action<DrawProgress>? onProgress = null,
+        Action<int, int>? onStrokeCompleted = null)
     {
         if (manageHotkeys)
         {
@@ -1326,12 +1348,14 @@ public static class StrokeEngine
             IsRunning = true;
             IsPaused = false;
             _haltRequested = false;
+            SkipCurrentLayerRequested = false;
             NativeInput.KeyReleased += OnGlobalKeyReleased;
         }
 
         try
         {
             string prefix = string.IsNullOrEmpty(layerHeader) ? "" : $"{layerHeader}\n";
+            string headline = string.IsNullOrEmpty(layerHeader) ? "Drawing" : layerHeader;
 
             if (manageHotkeys)
             {
@@ -1363,13 +1387,18 @@ public static class StrokeEngine
             if (settings.FreeDrawBypass)
                 strokes = EnforceFreeDrawMaxStrokeLength(strokes, maxPointsPerStroke: 250);
 
+            var singleRunSw = Stopwatch.StartNew();
+            double singleBaselineSecPerStroke = strokes.Count > 0
+                ? EstimateDrawDuration(strokes.Select(s => s.Count), settings, layerCount: 1).TotalSeconds / strokes.Count
+                : 1.0;
+
             long baseStepTicks = Math.Max(1000L, settings.IntervalTicks);
             int strokesSincePause = 0;
             int nextMicroPauseAt = isHumanize ? rng!.Next(12, 21) : int.MaxValue;
 
             for (int sIdx = 0; sIdx < strokes.Count; sIdx++)
             {
-                if (_haltRequested) break;
+                if (_haltRequested || SkipCurrentLayerRequested) break;
 
                 var rawStroke = strokes[sIdx];
                 if (rawStroke.Count == 0) continue;
@@ -1384,7 +1413,7 @@ public static class StrokeEngine
 
                 for (int pIdx = 0; pIdx < stroke.Count; pIdx++)
                 {
-                    if (_haltRequested) break;
+                    if (_haltRequested || SkipCurrentLayerRequested) break;
 
                     int x = isHumanize
                         ? (int)MathF.Round(origin.X + stroke[pIdx].X)
@@ -1395,7 +1424,23 @@ public static class StrokeEngine
 
                     if (pIdx == 0 || pIdx == stroke.Count - 1 || pIdx % 25 == 0)
                     {
+                        string detail = $"Stroke {sIdx + 1}/{strokes.Count} · Pt {pIdx + 1}/{stroke.Count}";
                         onStatus?.Invoke($"{prefix}Stroke {sIdx + 1}/{strokes.Count}\nPoint {pIdx + 1}/{stroke.Count}");
+                        if (manageHotkeys && onProgress is not null)
+                        {
+                            double pct = strokes.Count > 0 ? Math.Clamp((sIdx + (pIdx + 1) / (double)stroke.Count) * 100.0 / strokes.Count, 0.0, 100.0) : 100.0;
+                            double secPerStroke = sIdx >= 3
+                                ? (singleRunSw.Elapsed.TotalSeconds / sIdx) * 0.7 + singleBaselineSecPerStroke * 0.3
+                                : singleBaselineSecPerStroke;
+                            double remSec = Math.Max(0.0, (strokes.Count - sIdx) * secPerStroke);
+                            onProgress.Invoke(new DrawProgress
+                            {
+                                Percent = pct,
+                                Headline = headline,
+                                Detail = detail,
+                                RemainingEta = FormatDuration(TimeSpan.FromSeconds(remSec))
+                            });
+                        }
                     }
 
                     if (!isDown)
@@ -1412,13 +1457,13 @@ public static class StrokeEngine
                             int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
                             int microIdx = 0;
 
-                            for (int i = 1; i < arc.Count && !_haltRequested; i++)
+                            for (int i = 1; i < arc.Count && !_haltRequested && !SkipCurrentLayerRequested; i++)
                             {
                                 Vector2 segStart = arc[i - 1];
                                 Vector2 segEnd = arc[i];
                                 for (int sub = 1; sub <= subSteps; sub++)
                                 {
-                                    if (_haltRequested) break;
+                                    if (_haltRequested || SkipCurrentLayerRequested) break;
                                     var pt = sub == subSteps
                                         ? segEnd
                                         : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
@@ -1431,7 +1476,7 @@ public static class StrokeEngine
                                 }
                             }
 
-                            if (_haltRequested) break;
+                            if (_haltRequested || SkipCurrentLayerRequested) break;
 
                             // Classic reliable mouse-down settle + 1px wake nudge for Roblox 60 Hz input loop
                             NativeInput.MoveTo(x, y);
@@ -1454,13 +1499,13 @@ public static class StrokeEngine
 
                             for (int i = 1; i <= lerpSteps; i++)
                             {
-                                if (_haltRequested) break;
+                                if (_haltRequested || SkipCurrentLayerRequested) break;
                                 var pt = Vector2.Lerp(curPos, targetPos, i / (float)lerpSteps);
                                 NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
                                 await NativeInput.WaitTicks(18_000L);
                             }
 
-                            if (_haltRequested) break;
+                            if (_haltRequested || SkipCurrentLayerRequested) break;
 
                             // Classic reliable mouse-down settle (35 ms) + subtle 1px wake nudge for Roblox 60 Hz loop
                             NativeInput.MoveTo(x, y);
@@ -1485,10 +1530,11 @@ public static class StrokeEngine
                     if (IsPaused)
                     {
                         NativeInput.MouseUp(right: false);
-                        onStatus?.Invoke($"{prefix}PAUSED (Press \\ to resume)");
-                        while (IsPaused && !_haltRequested)
+                        string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                        onStatus?.Invoke($"{prefix}PAUSED (Press {pauseKeyName} to resume)");
+                        while (IsPaused && !_haltRequested && !SkipCurrentLayerRequested)
                             await NativeInput.WaitMs(50);
-                        if (_haltRequested) break;
+                        if (_haltRequested || SkipCurrentLayerRequested) break;
                         if (isHumanize)
                         {
                             await NativeInput.MoveHumanizedToAsync(x, y, strength, rng);
@@ -1520,18 +1566,20 @@ public static class StrokeEngine
 
                 if (isHumanize)
                 {
-                    if (!_haltRequested)
+                    if (!_haltRequested && !SkipCurrentLayerRequested)
                         await NativeInput.WaitMs(18.0 + rng!.NextDouble() * 6.0);
                     NativeInput.MouseUp(right: false);
                 }
                 else
                 {
-                    if (!_haltRequested)
+                    if (!_haltRequested && !SkipCurrentLayerRequested)
                         await NativeInput.WaitMs(20);
                     NativeInput.MouseUp(right: false);
                 }
 
-                if (!_haltRequested)
+                onStrokeCompleted?.Invoke(sIdx + 1, strokes.Count);
+
+                if (!_haltRequested && !SkipCurrentLayerRequested)
                 {
                     int cooldownMs = ComputeEffectiveStrokeCooldownMs(
                         settings,
@@ -1556,7 +1604,7 @@ public static class StrokeEngine
                     }
                 }
 
-                if (isHumanize && !_haltRequested && sIdx + 1 < strokes.Count)
+                if (isHumanize && !_haltRequested && !SkipCurrentLayerRequested && sIdx + 1 < strokes.Count)
                 {
                     strokesSincePause++;
                     if (strokesSincePause >= nextMicroPauseAt)
@@ -1569,7 +1617,7 @@ public static class StrokeEngine
                 }
             }
 
-            return !_haltRequested;
+            return !_haltRequested && !SkipCurrentLayerRequested;
         }
         finally
         {
@@ -1579,6 +1627,7 @@ public static class StrokeEngine
                 NativeInput.KeyReleased -= OnGlobalKeyReleased;
                 IsRunning = false;
                 IsPaused = false;
+                SkipCurrentLayerRequested = false;
             }
         }
     }
@@ -1589,7 +1638,9 @@ public static class StrokeEngine
         List<MacroAction> macroActions,
         Vector2 origin,
         DrawSettings settings,
-        Action<string>? onStatus = null)
+        Action<string>? onStatus = null,
+        Action<DrawProgress>? onProgress = null,
+        Action<ColorLayer>? onLayerCompleted = null)
     {
         var activeLayers = layers.Where(l => l.IsEnabled && l.PixelCount > 0).ToList();
         if (activeLayers.Count == 0 || IsRunning) return (false, 0);
@@ -1597,6 +1648,7 @@ public static class StrokeEngine
         IsRunning = true;
         IsPaused = false;
         _haltRequested = false;
+        SkipCurrentLayerRequested = false;
         NativeInput.KeyReleased += OnGlobalKeyReleased;
 
         int drawnCount = 0;
@@ -1617,13 +1669,27 @@ public static class StrokeEngine
             double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
             Random? rng = isHumanize ? new Random() : null;
 
+            int totalEstimatedStrokes = Math.Max(1, activeLayers.Sum(l => Math.Max(1, l.StrokeCount)));
+            double baselineTotalSec = activeLayers.Sum(l => l.EstimatedDuration > TimeSpan.Zero ? l.EstimatedDuration.TotalSeconds : Math.Max(1, l.StrokeCount) * 1.05);
+            double baselineSecPerStroke = Math.Max(0.15, baselineTotalSec / totalEstimatedStrokes);
+            int globalStrokesCompleted = 0;
+            var runSw = Stopwatch.StartNew();
+
             for (int i = 0; i < activeLayers.Count; i++)
             {
                 if (_haltRequested) break;
+                SkipCurrentLayerRequested = false;
 
                 var layer = activeLayers[i];
                 string header = $"Layer {i + 1}/{activeLayers.Count} ({layer.DisplayHex})";
                 onStatus?.Invoke($"{header}\nSwitching color...");
+                onProgress?.Invoke(new DrawProgress
+                {
+                    Percent = Math.Clamp(globalStrokesCompleted * 100.0 / totalEstimatedStrokes, 0.0, 99.9),
+                    Headline = header,
+                    Detail = "Switching color...",
+                    RemainingEta = FormatDuration(TimeSpan.FromSeconds(Math.Max(0.0, (totalEstimatedStrokes - globalStrokesCompleted) * baselineSecPerStroke)))
+                });
 
                 if (mode == AutoColorMode.PaletteSwatches && layer.SwatchPosition.HasValue)
                 {
@@ -1647,7 +1713,7 @@ public static class StrokeEngine
                 {
                     foreach (var step in macroActions.Select(a => a.CloneWithColor(layer.Color)))
                     {
-                        if (_haltRequested) break;
+                        if (_haltRequested || SkipCurrentLayerRequested) break;
                         await step.ExecuteAsync(humanize: isHumanize, humanizeStrength: strength, rng: rng);
                         double stepDelay = Math.Max(15, step.DelayMs);
                         if (isHumanize)
@@ -1655,7 +1721,7 @@ public static class StrokeEngine
                         await NativeInput.WaitMs(stepDelay);
                     }
 
-                    if (!_haltRequested)
+                    if (!_haltRequested && !SkipCurrentLayerRequested)
                     {
                         double actualSwitch = isHumanize
                             ? Math.Max(50.0, switchDelay * (0.90 + rng!.NextDouble() * 0.28))
@@ -1665,27 +1731,63 @@ public static class StrokeEngine
                 }
 
                 if (_haltRequested) break;
+                if (SkipCurrentLayerRequested)
+                {
+                    globalStrokesCompleted = Math.Min(totalEstimatedStrokes, globalStrokesCompleted + Math.Max(1, layer.StrokeCount));
+                    onLayerCompleted?.Invoke(layer);
+                    continue;
+                }
 
                 if (settings.PauseBetweenLayers)
                 {
                     IsPaused = true;
-                    onStatus?.Invoke($"{header}\nPick {layer.DisplayHex}, then press \\ to draw");
-                    while (IsPaused && !_haltRequested)
+                    string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                    onStatus?.Invoke($"{header}\nPick {layer.DisplayHex}, then press {pauseKeyName} to draw");
+                    while (IsPaused && !_haltRequested && !SkipCurrentLayerRequested)
                         await NativeInput.WaitMs(50);
                 }
 
                 if (_haltRequested) break;
+                if (SkipCurrentLayerRequested)
+                {
+                    globalStrokesCompleted = Math.Min(totalEstimatedStrokes, globalStrokesCompleted + Math.Max(1, layer.StrokeCount));
+                    onLayerCompleted?.Invoke(layer);
+                    continue;
+                }
 
-                await DrawSingleAsync(
+                int layerStrokesBefore = globalStrokesCompleted;
+                int layerEstimated = Math.Max(1, layer.StrokeCount);
+                bool layerCompleted = await DrawSingleAsync(
                     layer.MaskBitmap,
                     isColorMask: true,
                     origin,
                     settings,
                     layerHeader: header,
                     onStatus: onStatus,
-                    manageHotkeys: false);
+                    manageHotkeys: false,
+                    onProgress: null,
+                    onStrokeCompleted: (doneInLayer, totalInLayer) =>
+                    {
+                        globalStrokesCompleted = Math.Min(totalEstimatedStrokes, layerStrokesBefore + doneInLayer);
+                        int remStrokes = Math.Max(0, totalEstimatedStrokes - globalStrokesCompleted);
+                        double secPerStroke = globalStrokesCompleted >= 3
+                            ? (runSw.Elapsed.TotalSeconds / globalStrokesCompleted) * 0.7 + baselineSecPerStroke * 0.3
+                            : baselineSecPerStroke;
+                        onProgress?.Invoke(new DrawProgress
+                        {
+                            Percent = Math.Clamp(globalStrokesCompleted * 100.0 / totalEstimatedStrokes, 0.0, 100.0),
+                            Headline = header,
+                            Detail = $"Stroke {doneInLayer}/{totalInLayer}",
+                            RemainingEta = FormatDuration(TimeSpan.FromSeconds(remStrokes * secPerStroke))
+                        });
+                    });
 
-                if (!_haltRequested)
+                if (_haltRequested) break;
+
+                // Ensure global stroke counter advances cleanly if layer finished or was skipped
+                globalStrokesCompleted = Math.Max(globalStrokesCompleted, Math.Min(totalEstimatedStrokes, layerStrokesBefore + layerEstimated));
+                onLayerCompleted?.Invoke(layer);
+                if (layerCompleted)
                     drawnCount++;
             }
 
@@ -1697,18 +1799,24 @@ public static class StrokeEngine
             NativeInput.KeyReleased -= OnGlobalKeyReleased;
             IsRunning = false;
             IsPaused = false;
+            SkipCurrentLayerRequested = false;
         }
     }
 
     private static void OnGlobalKeyReleased(object? sender, KeyboardHookEventArgs e)
     {
-        if (e.Data.KeyCode == KeyCode.VcLeftAlt)
+        var key = e.Data.KeyCode;
+        if (key == StopHotkey)
         {
             Halt();
         }
-        else if (e.Data.KeyCode == KeyCode.VcBackslash)
+        else if (key == PauseHotkey)
         {
             IsPaused = !IsPaused;
+        }
+        else if (key == SkipLayerHotkey)
+        {
+            RequestSkipLayer();
         }
     }
 }

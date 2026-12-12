@@ -3,7 +3,8 @@
         x:Class="AizoAutoDraw.UI.StatusHudWindow"
         Title="StatusHud"
         SizeToContent="WidthAndHeight"
-        MinWidth="190"
+        MinWidth="225"
+        MaxWidth="320"
         Background="Transparent"
         TransparencyLevelHint="Transparent"
         SystemDecorations="None"
@@ -12,10 +13,24 @@
         ShowInTaskbar="False"
         Focusable="False"
         IsHitTestVisible="False">
-  <Border Background="#E609090B" BorderBrush="#2A2A32" BorderThickness="1"
-          CornerRadius="8" Padding="10,7" IsHitTestVisible="False">
-    <TextBlock Name="StatusText" Foreground="#F8FAFC" FontSize="11.5"
-               FontWeight="Medium" LineHeight="16" Text="Starting..."
-               IsHitTestVisible="False" />
+  <Border Background="#EB09090B" BorderBrush="#2A2A32" BorderThickness="1"
+          CornerRadius="8" Padding="10,8" IsHitTestVisible="False">
+    <StackPanel Spacing="5" IsHitTestVisible="False">
+      <Grid ColumnDefinitions="*,10,Auto" IsHitTestVisible="False">
+        <TextBlock Name="ModeHeaderText" Grid.Column="0" Foreground="#F8FAFC" FontSize="11.5"
+                   FontWeight="SemiBold" Text="Starting..." IsHitTestVisible="False" />
+        <TextBlock Name="PercentEtaText" Grid.Column="2" Foreground="#93C5FD" FontSize="11"
+                   FontWeight="SemiBold" Text="0%" IsHitTestVisible="False" />
+      </Grid>
+      <ProgressBar Name="HudProgressBar" Minimum="0" Maximum="100" Value="0" Height="4"
+                   Foreground="#3B82F6" Background="#1E293B" CornerRadius="2"
+                   IsHitTestVisible="False" />
+      <TextBlock Name="StatusText" Foreground="#E2E8F0" FontSize="11"
+                 FontWeight="Medium" LineHeight="15" Text="Preparing..."
+                 IsHitTestVisible="False" />
+      <TextBlock Name="HotkeyHintText" Foreground="#71717A" FontSize="10"
+                 Text="\ Pause · ] Skip Layer · LAlt Stop"
+                 IsHitTestVisible="False" />
+    </StackPanel>
   </Border>
 </Window>

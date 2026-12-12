@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -19,6 +20,7 @@ using Avalonia.VisualTree;
 using AizoAutoDraw.Core;
 using Newtonsoft.Json;
 using SharpHook;
+using SharpHook.Native;
 using SkiaSharp;
 
 namespace AizoAutoDraw.UI;
@@ -31,6 +33,7 @@ public partial class MainWindow : Window
 
     private static string LastPalettePath => Path.Combine(AppDataDir, "last_palette.json");
     private static string LastActionsPath => Path.Combine(AppDataDir, "last_actions.json");
+    private static string SettingsPath => Path.Combine(AppDataDir, "settings.json");
 
     private static readonly FilePickerFileType PaletteFileFilter = new("Palette JSON")
     {
@@ -58,13 +61,19 @@ public partial class MainWindow : Window
     private bool _isDraggingWindow;
     private PixelPoint _dragStartWindowPos;
     private (int X, int Y) _dragStartCursor;
-    private static readonly string DefaultHoverHelpText =
-        "Hover any button, slider, or setting to see what it does. Hotkeys: Left Shift = Start | \\ = Pause | Left Alt = Stop";
+    private string _defaultHoverHelpText =
+        "Hover any button, slider, or setting to see what it does. Hotkeys: Left Shift = Start | \\ = Pause | ] = Skip | Left Alt = Stop";
 
     private readonly HashSet<Control> _hoverHelpWired = new();
     private readonly List<Control> _hoveredTooltipControls = new();
     private string? _statusOverrideText;
     private bool _statusOverrideIsWarning;
+
+    private AppSettings _appSettings = new();
+    private HotkeyConfig _hotkeys = new();
+    private string? _capturingHotkeySlot;
+    private string? _pendingUpdateUrl;
+    private readonly HashSet<ColorLayer> _completedLayersLastRun = new();
 
     private DrawMode _drawMode = DrawMode.Bot;
     private int _humanizeStrengthPct = 50;
@@ -143,6 +152,8 @@ public partial class MainWindow : Window
         WidthInput.KeyDown += (_, e) => { if (e.Key == Key.Enter) ApplyWidthInput(); };
         HeightInput.KeyDown += (_, e) => { if (e.Key == Key.Enter) ApplyHeightInput(); };
         ScaleInput.KeyDown += (_, e) => { if (e.Key == Key.Enter) ApplyScaleInput(); };
+        FitFreeDrawBtn.Click += (_, _) => FitForFreeDraw();
+        UpdatePillBtn.Click += (_, _) => OpenUpdateUrl();
 
         // Drawing Mode (Bot / Humanize) controls — synchronized across AutoColor & General tabs
         AutoColorBotModeBtn.Click += (_, _) => ApplyDrawMode(DrawMode.Bot, announce: true);
@@ -206,6 +217,8 @@ public partial class MainWindow : Window
         SelectAllLayersBtn.Click += (_, _) => SetAllLayersEnabled(true);
         DeselectAllLayersBtn.Click += (_, _) => SetAllLayersEnabled(false);
         FullPreviewBtn.Click += (_, _) => ShowFullPreview();
+        HideTinyLayersBtn.Click += (_, _) => HideTinyLayers(30);
+        ResumeLayersBtn.Click += (_, _) => ResumeRemainingLayers();
         ClearActionsBtn.Click += (_, _) =>
         {
             MacroActions.Clear();
@@ -213,16 +226,27 @@ public partial class MainWindow : Window
             SetStatus("Cleared all color-switch actions.");
         };
 
-        ApplyHumanizeStrength(50);
-        ApplyDrawMode(DrawMode.Bot, announce: false);
-        UpdateSmartStitchState();
-        UpdateAutoSkipBgState();
-        UpdateIntervalMsHint();
-        UpdatePresetSelection();
-        UpdateModeVisibility();
+        // Profiles & Custom Hotkeys
+        ApplyProfileBtn.Click += (_, _) => ApplySelectedProfile();
+        SaveProfileBtn.Click += (_, _) => SaveCurrentAsProfile();
+        DeleteProfileBtn.Click += (_, _) => DeleteSelectedCustomProfile();
+
+        StartHotkeyBtn.Click += (_, _) => BeginHotkeyCapture("start");
+        PauseHotkeyBtn.Click += (_, _) => BeginHotkeyCapture("pause");
+        StopHotkeyBtn.Click += (_, _) => BeginHotkeyCapture("stop");
+        SkipLayerHotkeyBtn.Click += (_, _) => BeginHotkeyCapture("skip");
+        ResetHotkeysBtn.Click += (_, _) => ResetHotkeysToDefault();
+
+        _appSettings = AppSettings.Load(SettingsPath);
+        ApplyAppSettingsToUi(_appSettings);
+        RefreshProfileCombo();
 
         // Live Instruction Bar: wire hover tips across static, tabbed, and dynamic controls
-        Opened += (_, _) => RegisterHoverHelpTree(this);
+        Opened += (_, _) =>
+        {
+            RegisterHoverHelpTree(this);
+            _ = CheckForUpdatesQuietlyAsync();
+        };
         PointerExited += (_, _) => ClearHoverHelp();
         MainTabControl.SelectionChanged += (_, _) =>
             Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(this), DispatcherPriority.Loaded);
@@ -241,7 +265,9 @@ public partial class MainWindow : Window
 
     private void Cleanup()
     {
+        StopHotkeyCapture();
         StopScreenPickers();
+        SaveCurrentSettings();
         StrokeEngine.Halt();
         NativeInput.Stop();
         ClearProcessedData();
@@ -365,8 +391,326 @@ public partial class MainWindow : Window
             _hoveredTooltipControls.RemoveAt(i);
         }
 
-        HoverHelpText.Text = DefaultHoverHelpText;
+        HoverHelpText.Text = _defaultHoverHelpText;
         HoverHelpCard.Classes.Set("HoverActive", false);
+    }
+
+    private void SaveCurrentSettings()
+    {
+        try
+        {
+            var snap = CaptureCurrentAppSettings();
+            snap.CustomProfiles = _appSettings.CustomProfiles;
+            _appSettings = snap;
+            AppSettings.Save(SettingsPath, _appSettings);
+        }
+        catch { /* ignore settings save errors */ }
+    }
+
+    private AppSettings CaptureCurrentAppSettings()
+    {
+        var draw = ReadDrawSettings();
+        var auto = ReadAutoColorOptions(draw);
+        return new AppSettings
+        {
+            Mode = draw.Mode,
+            HumanizeStrengthPct = _humanizeStrengthPct,
+            Algorithm = draw.Algorithm,
+            SmartStitchStrokes = draw.SmartStitchStrokes,
+            MaxStitchGapPx = draw.MaxStitchGapPx,
+            IntervalTicks = draw.IntervalTicks,
+            ClickDelayMs = draw.ClickDelayMs,
+            FreeDrawBypass = draw.FreeDrawBypass,
+            AutoColorEnabled = AutoColorEnableCheck.IsChecked == true,
+            ColorMode = auto.Mode,
+            QuantizationColors = auto.QuantizationColors,
+            IncludeHashInHex = IncludeHashCheck.IsChecked == true,
+            PauseBetweenLayers = auto.PauseBetweenLayers,
+            AutoSkipBackground = auto.AutoSkipBackground,
+            BackgroundTolerance = auto.BackgroundTolerance,
+            SkipNearWhite = auto.SkipNearWhite,
+            WhiteThreshold = auto.WhiteThreshold,
+            SmoothColors = auto.SmoothColors,
+            MergeSimilarColors = auto.MergeSimilarColors,
+            MergeColorThreshold = auto.MergeColorThreshold,
+            EnableDithering = auto.EnableDithering,
+            DrawDarkestLast = auto.DrawDarkestLast,
+            MinSpecklePixels = draw.MinChunkPixels,
+            ScanlineStep = draw.ScanlineStep,
+            ColorSwitchDelayMs = draw.ColorSwitchDelayMs,
+            BwThreshold = (int)Math.Round(BwThresholdSlider.Value),
+            BwInvert = BwInvertCheck.IsChecked == true,
+            BwOutline = BwOutlineCheck.IsChecked == true,
+            Hotkeys = _hotkeys.Clone()
+        };
+    }
+
+    private void ApplyAppSettingsToUi(AppSettings cfg)
+    {
+        _hotkeys = (cfg.Hotkeys ?? new HotkeyConfig()).Clone();
+        ApplyHotkeysToEngineAndUi();
+
+        ApplyHumanizeStrength(cfg.HumanizeStrengthPct);
+        ApplyDrawMode(cfg.Mode, announce: false);
+
+        AlgorithmCombo.SelectedIndex = Math.Clamp((int)cfg.Algorithm, 0, 2);
+        SmartStitchCheck.IsChecked = cfg.SmartStitchStrokes;
+        StitchGapInput.Text = Math.Clamp(cfg.MaxStitchGapPx, 0, 4).ToString(CultureInfo.InvariantCulture);
+        IntervalTicksInput.Text = Math.Clamp(cfg.IntervalTicks, 1000L, 500000L).ToString(CultureInfo.InvariantCulture);
+        ClickDelayInput.Text = Math.Clamp(cfg.ClickDelayMs, 0, 5000).ToString(CultureInfo.InvariantCulture);
+        FreeDrawBypassCheck.IsChecked = cfg.FreeDrawBypass;
+
+        AutoColorEnableCheck.IsChecked = cfg.AutoColorEnabled;
+        AutoColorModeCombo.SelectedIndex = cfg.ColorMode == AutoColorMode.PaletteSwatches ? 0 : 1;
+        QuantizeSlider.Value = Math.Clamp(cfg.QuantizationColors, 2, 64);
+        QuantizeCountLabel.Text = ((int)Math.Round(QuantizeSlider.Value)).ToString(CultureInfo.InvariantCulture);
+        IncludeHashCheck.IsChecked = cfg.IncludeHashInHex;
+        PauseBetweenLayersCheck.IsChecked = cfg.PauseBetweenLayers;
+
+        AutoSkipBgCheck.IsChecked = cfg.AutoSkipBackground;
+        BgToleranceInput.Text = Math.Clamp(cfg.BackgroundTolerance, 5, 60).ToString(CultureInfo.InvariantCulture);
+        SkipWhiteCheck.IsChecked = cfg.SkipNearWhite;
+        WhiteThresholdSlider.Value = Math.Clamp(cfg.WhiteThreshold, 180, 255);
+        WhiteThresholdLabel.Text = ((int)Math.Round(WhiteThresholdSlider.Value)).ToString(CultureInfo.InvariantCulture);
+        SmoothColorsCheck.IsChecked = cfg.SmoothColors;
+        MergeSimilarCheck.IsChecked = cfg.MergeSimilarColors;
+        DitherCheck.IsChecked = cfg.EnableDithering;
+        DarkestLastCheck.IsChecked = cfg.DrawDarkestLast;
+        MinSpeckleInput.Text = Math.Clamp(cfg.MinSpecklePixels, 1, 5000).ToString(CultureInfo.InvariantCulture);
+        ScanlineStepInput.Text = Math.Clamp(cfg.ScanlineStep, 1, 6).ToString(CultureInfo.InvariantCulture);
+        SwitchDelayInput.Text = Math.Clamp(cfg.ColorSwitchDelayMs, 50, 5000).ToString(CultureInfo.InvariantCulture);
+
+        BwThresholdSlider.Value = Math.Clamp(cfg.BwThreshold, 1, 254);
+        BwThresholdLabel.Text = ((int)Math.Round(BwThresholdSlider.Value)).ToString(CultureInfo.InvariantCulture);
+        BwInvertCheck.IsChecked = cfg.BwInvert;
+        BwOutlineCheck.IsChecked = cfg.BwOutline;
+
+        UpdateSmartStitchState();
+        UpdateAutoSkipBgState();
+        UpdateIntervalMsHint();
+        UpdatePresetSelection();
+        UpdateModeVisibility();
+    }
+
+    private void RefreshProfileCombo(string? selectName = null)
+    {
+        var items = new List<string>(AppSettings.BuiltInProfileNames);
+        if (_appSettings.CustomProfiles is not null)
+        {
+            foreach (var name in _appSettings.CustomProfiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!items.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    items.Add(name);
+            }
+        }
+        ProfileCombo.ItemsSource = items;
+        if (!string.IsNullOrEmpty(selectName))
+        {
+            int idx = items.FindIndex(x => string.Equals(x, selectName, StringComparison.OrdinalIgnoreCase));
+            ProfileCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+        else if (ProfileCombo.SelectedIndex < 0 && items.Count > 0)
+        {
+            ProfileCombo.SelectedIndex = 0;
+        }
+    }
+
+    private void ApplySelectedProfile()
+    {
+        if (ProfileCombo.SelectedItem is not string name || string.IsNullOrWhiteSpace(name)) return;
+        AppSettings chosen;
+        if (_appSettings.CustomProfiles is not null && _appSettings.CustomProfiles.TryGetValue(name, out var custom))
+        {
+            chosen = custom.CloneSnapshot();
+        }
+        else
+        {
+            chosen = AppSettings.CreateBuiltInProfile(name);
+            chosen.Hotkeys = _hotkeys.Clone();
+        }
+        ApplyAppSettingsToUi(chosen);
+        SaveCurrentSettings();
+        SetStatus($"Applied profile \"{name}\".");
+    }
+
+    private void SaveCurrentAsProfile()
+    {
+        string name = (ProfileNameInput.Text ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SetStatus("Enter a profile name first before clicking Save.", isWarning: true);
+            return;
+        }
+        if (AppSettings.BuiltInProfileNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            SetStatus("Pick a custom name instead of overwriting a built-in profile.", isWarning: true);
+            return;
+        }
+
+        _appSettings.CustomProfiles ??= new Dictionary<string, AppSettings>(StringComparer.OrdinalIgnoreCase);
+        _appSettings.CustomProfiles[name] = CaptureCurrentAppSettings().CloneSnapshot();
+        SaveCurrentSettings();
+        RefreshProfileCombo(selectName: name);
+        ProfileNameInput.Text = string.Empty;
+        SetStatus($"Saved custom profile \"{name}\".");
+    }
+
+    private void DeleteSelectedCustomProfile()
+    {
+        if (ProfileCombo.SelectedItem is not string name || string.IsNullOrWhiteSpace(name)) return;
+        if (AppSettings.BuiltInProfileNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            SetStatus("Built-in profiles cannot be deleted.", isWarning: true);
+            return;
+        }
+        if (_appSettings.CustomProfiles?.Remove(name) == true)
+        {
+            SaveCurrentSettings();
+            RefreshProfileCombo();
+            SetStatus($"Deleted custom profile \"{name}\".");
+        }
+    }
+
+    private void ApplyHotkeysToEngineAndUi()
+    {
+        StrokeEngine.PauseHotkey = _hotkeys.PauseKey;
+        StrokeEngine.StopHotkey = _hotkeys.StopKey;
+        StrokeEngine.SkipLayerHotkey = _hotkeys.SkipLayerKey;
+
+        StartHotkeyBtn.Content = HotkeyConfig.FormatKeyName(_hotkeys.StartKey);
+        PauseHotkeyBtn.Content = HotkeyConfig.FormatKeyName(_hotkeys.PauseKey);
+        StopHotkeyBtn.Content = HotkeyConfig.FormatKeyName(_hotkeys.StopKey);
+        SkipLayerHotkeyBtn.Content = HotkeyConfig.FormatKeyName(_hotkeys.SkipLayerKey);
+
+        string sStart = HotkeyConfig.FormatShortKeyName(_hotkeys.StartKey);
+        string sPause = HotkeyConfig.FormatShortKeyName(_hotkeys.PauseKey);
+        string sSkip = HotkeyConfig.FormatShortKeyName(_hotkeys.SkipLayerKey);
+        string sStop = HotkeyConfig.FormatShortKeyName(_hotkeys.StopKey);
+        _defaultHoverHelpText =
+            $"Hover any control for help. Hotkeys: {sStart} = Start | {sPause} = Pause | {sSkip} = Skip Layer | {sStop} = Stop";
+        UpdateHoverHelpDisplay();
+    }
+
+    private string FormatHudHotkeyHint()
+    {
+        string sPause = HotkeyConfig.FormatShortKeyName(_hotkeys.PauseKey);
+        string sSkip = HotkeyConfig.FormatShortKeyName(_hotkeys.SkipLayerKey);
+        string sStop = HotkeyConfig.FormatShortKeyName(_hotkeys.StopKey);
+        return $"{sPause} Pause · {sSkip} Skip Layer · {sStop} Stop";
+    }
+
+    private void BeginHotkeyCapture(string slot)
+    {
+        StopScreenPickers();
+        StopHotkeyCapture();
+        _capturingHotkeySlot = slot;
+        Button targetBtn = slot switch
+        {
+            "start" => StartHotkeyBtn,
+            "pause" => PauseHotkeyBtn,
+            "stop" => StopHotkeyBtn,
+            _ => SkipLayerHotkeyBtn
+        };
+        targetBtn.Content = "Press any key...";
+        SetStatus($"Press any keyboard key to bind '{slot}' hotkey (Esc to cancel).");
+        NativeInput.KeyReleased += OnHotkeyCaptureKeyReleased;
+    }
+
+    private void StopHotkeyCapture()
+    {
+        if (_capturingHotkeySlot is null) return;
+        _capturingHotkeySlot = null;
+        NativeInput.KeyReleased -= OnHotkeyCaptureKeyReleased;
+        ApplyHotkeysToEngineAndUi();
+    }
+
+    private void OnHotkeyCaptureKeyReleased(object? sender, KeyboardHookEventArgs e)
+    {
+        var key = e.Data.KeyCode;
+        string? slot = _capturingHotkeySlot;
+        if (slot is null) return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_capturingHotkeySlot is null) return;
+            if (key == KeyCode.VcEscape)
+            {
+                StopHotkeyCapture();
+                SetStatus("Cancelled hotkey rebind.");
+                return;
+            }
+
+            switch (slot)
+            {
+                case "start": _hotkeys.StartKey = key; break;
+                case "pause": _hotkeys.PauseKey = key; break;
+                case "stop": _hotkeys.StopKey = key; break;
+                case "skip": _hotkeys.SkipLayerKey = key; break;
+            }
+
+            StopHotkeyCapture();
+            SaveCurrentSettings();
+            SetStatus($"Bound '{slot}' hotkey to {HotkeyConfig.FormatKeyName(key)}.");
+        });
+    }
+
+    private void ResetHotkeysToDefault()
+    {
+        StopHotkeyCapture();
+        _hotkeys = new HotkeyConfig();
+        ApplyHotkeysToEngineAndUi();
+        SaveCurrentSettings();
+        SetStatus("Hotkeys reset to defaults.");
+    }
+
+    private async Task CheckForUpdatesQuietlyAsync()
+    {
+        var info = await UpdateChecker.CheckLatestReleaseAsync();
+        if (info is null) return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _pendingUpdateUrl = info.ReleaseUrl;
+            UpdatePillBtn.Content = $"Update {info.TagName} ↗";
+            UpdatePillBtn.IsVisible = true;
+            RegisterHoverHelpTree(UpdatePillBtn);
+        });
+    }
+
+    private void OpenUpdateUrl()
+    {
+        if (string.IsNullOrWhiteSpace(_pendingUpdateUrl)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = _pendingUpdateUrl,
+                UseShellExecute = true
+            });
+        }
+        catch { /* ignore browser launch errors */ }
+    }
+
+    private void FitForFreeDraw()
+    {
+        if (_rawBitmap is null)
+        {
+            SetStatus("Please open or paste an image first before resizing.", isWarning: true);
+            return;
+        }
+        int maxSide = Math.Max(_rawBitmap.Width, _rawBitmap.Height);
+        if (maxSide <= 300 && _resizedBitmap is not null && Math.Max(_resizedBitmap.Width, _resizedBitmap.Height) <= 300)
+        {
+            SetStatus($"Image is already Free Draw friendly ({_resizedBitmap.Width}×{_resizedBitmap.Height}).");
+            return;
+        }
+
+        double ratio = 300.0 / maxSide;
+        int newW = Math.Clamp((int)Math.Round(_rawBitmap.Width * ratio), 8, 300);
+        int newH = Math.Clamp((int)Math.Round(_rawBitmap.Height * ratio), 8, 300);
+        int pct = Math.Clamp((int)Math.Round(ratio * 100.0), 5, 400);
+        ResizeTo(newW, newH, pct);
+        SetStatus($"Resized to {newW}×{newH} ({pct}%) — ideal for crisp, fast Roblox Free Draw!");
     }
 
     private static string FormatHumanizeStrength(int pct)
@@ -602,7 +946,10 @@ public partial class MainWindow : Window
         ScaleInput.Text = "100%";
         _updatingDimensions = false;
 
-        SetStatus($"Loaded {label} ({_rawBitmap.Width}×{_rawBitmap.Height}). Click Process Image when ready.");
+        string sizeTip = Math.Max(_rawBitmap.Width, _rawBitmap.Height) > 450
+            ? " Tip: Click 'Fit 300px' for much faster Roblox Free Draw!"
+            : " Click Process Image when ready.";
+        SetStatus($"Loaded {label} ({_rawBitmap.Width}×{_rawBitmap.Height}).{sizeTip}");
     }
 
     private void ClearImage()
@@ -653,6 +1000,9 @@ public partial class MainWindow : Window
 
     private void ClearProcessedData()
     {
+        _completedLayersLastRun.Clear();
+        if (ResumeLayersBtn is not null)
+            ResumeLayersBtn.IsVisible = false;
         ColorLayers.Clear();
         _autoColorResult?.Dispose();
         _autoColorResult = null;
@@ -990,6 +1340,8 @@ public partial class MainWindow : Window
             AutoSkipBackground = AutoSkipBgCheck.IsChecked == true,
             BackgroundTolerance = bgTol,
             SmoothColors = SmoothColorsCheck.IsChecked == true,
+            MergeSimilarColors = MergeSimilarCheck.IsChecked == true,
+            MergeColorThreshold = 28,
             MinChunkPixels = drawSettings.MinChunkPixels,
             ScanlineStep = drawSettings.ScanlineStep,
             EnableDithering = DitherCheck.IsChecked == true,
@@ -1044,6 +1396,8 @@ public partial class MainWindow : Window
                     layerStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(layerStrokes);
 
                 layer.StrokeCount = layerStrokes.Count;
+                layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(
+                    layerStrokes.Select(s => s.Count), drawSettings, layerCount: 1);
                 totalStrokes += layerStrokes.Count;
                 foreach (var st in layerStrokes)
                     allStrokePointCounts.Add(st.Count);
@@ -1061,12 +1415,15 @@ public partial class MainWindow : Window
                 }
                 return false;
             }
-            string etaText = StrokeEngine.FormatDuration(
-                StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count));
+            var totalEta = StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count);
+            string etaText = StrokeEngine.FormatDuration(totalEta);
             string bgNote = _autoColorResult.AutoSkippedBackgroundPixels > 0 && !string.IsNullOrEmpty(_autoColorResult.DetectedBackgroundHex)
                 ? $" · skipped {_autoColorResult.DetectedBackgroundHex} bg"
                 : "";
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px{bgNote}).");
+            string oversizeTip = totalEta.TotalMinutes >= 30.0 && Math.Max(_resizedBitmap.Width, _resizedBitmap.Height) > 360
+                ? " (Tip: click Fit 300px!)"
+                : "";
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px{bgNote}).{oversizeTip}");
             return true;
         }
         else
@@ -1143,16 +1500,65 @@ public partial class MainWindow : Window
             layer.IsEnabled = enabled;
     }
 
+    private void HideTinyLayers(int minPixels)
+    {
+        if (ColorLayers.Count == 0)
+        {
+            SetStatus("Process an image first to inspect and filter color layers.", isWarning: true);
+            return;
+        }
+
+        int hidden = 0;
+        foreach (var layer in ColorLayers)
+        {
+            if (layer.IsEnabled && layer.PixelCount < minPixels)
+            {
+                layer.IsEnabled = false;
+                hidden++;
+            }
+        }
+        int remaining = ColorLayers.Count(l => l.IsEnabled);
+        SetStatus(hidden > 0
+            ? $"Unchecked {hidden} tiny noise layer(s) (<{minPixels} px). {remaining} layer(s) active."
+            : $"No active layers under {minPixels} px.");
+    }
+
+    private void ResumeRemainingLayers()
+    {
+        if (_completedLayersLastRun.Count == 0 || ColorLayers.Count == 0)
+        {
+            ResumeLayersBtn.IsVisible = false;
+            return;
+        }
+
+        foreach (var done in _completedLayersLastRun)
+            done.IsEnabled = false;
+
+        int remaining = ColorLayers.Count(l => l.IsEnabled && l.PixelCount > 0);
+        if (remaining == 0)
+        {
+            ResumeLayersBtn.IsVisible = false;
+            SetStatus("All layers are already finished!");
+            return;
+        }
+
+        SetStatus($"Resuming {remaining} remaining layer(s)...");
+        BeginDrawing();
+    }
+
     private void BeginDrawing()
     {
         try
         {
             if (StrokeEngine.IsRunning)
             {
-                SetStatus("Drawing is already running. Press Left Alt to stop.", isWarning: true);
+                string stopKey = HotkeyConfig.FormatKeyName(_hotkeys.StopKey);
+                SetStatus($"Drawing is already running. Press {stopKey} to stop.", isWarning: true);
                 return;
             }
+            StopHotkeyCapture();
             StopScreenPickers();
+            SaveCurrentSettings();
 
             bool isAutoColor = AutoColorEnableCheck.IsChecked == true;
             if ((isAutoColor && _autoColorResult is null) || (!isAutoColor && _monoProcessedBitmap is null))
@@ -1184,7 +1590,11 @@ public partial class MainWindow : Window
                 var actionsSnapshot = MacroActions.ToList();
                 var previewBmp = _autoColorResult!.QuantizedPreview;
 
-                var overlay = new OverlayPreviewWindow();
+                var overlay = new OverlayPreviewWindow
+                {
+                    StartHotkey = _hotkeys.StartKey,
+                    CancelHotkey = _hotkeys.StopKey
+                };
                 overlay.ShowForAlignment(
                     previewBmp,
                     onStart: origin => StartColorDrawTask(activeLayers, mode, actionsSnapshot, origin, drawSettings, previewBmp.Width, previewBmp.Height),
@@ -1195,7 +1605,11 @@ public partial class MainWindow : Window
             {
                 var monoBmp = _monoProcessedBitmap!;
 
-                var overlay = new OverlayPreviewWindow();
+                var overlay = new OverlayPreviewWindow
+                {
+                    StartHotkey = _hotkeys.StartKey,
+                    CancelHotkey = _hotkeys.StopKey
+                };
                 overlay.ShowForAlignment(
                     monoBmp,
                     onStart: origin => StartMonoDrawTask(monoBmp, origin, drawSettings),
@@ -1220,37 +1634,61 @@ public partial class MainWindow : Window
         int height)
     {
         string modeLabel = FormatDrawModeLabel(settings);
+        string hudHotkeys = FormatHudHotkeyHint();
         SetStatus($"Drawing [{modeLabel}] — {activeLayers.Count} color layer(s)...");
+
+        var runCompleted = new List<ColorLayer>();
 
         var hud = new StatusHudWindow();
         hud.Position = new PixelPoint((int)origin.X + width + 12, (int)origin.Y);
         hud.Show();
-        hud.UpdateText($"Mode: {modeLabel}\nStarting...");
+        hud.UpdateProgress(0, $"{modeLabel} · Starting...", "", $"0/{activeLayers.Count} layers", hudHotkeys);
 
-        Action<string> onHudStatus = msg =>
-        {
-            string formatted = msg.Contains("Mode:", StringComparison.OrdinalIgnoreCase)
-                || msg.Contains("[Bot]", StringComparison.OrdinalIgnoreCase)
-                || msg.Contains("[Humanize", StringComparison.OrdinalIgnoreCase)
-                ? msg
-                : $"Mode: {modeLabel}\n{msg}";
-            hud.UpdateText(formatted);
-        };
+        Action<string> onHudStatus = msg => hud.UpdateText(msg);
+        Action<DrawProgress> onHudProgress = p =>
+            hud.UpdateProgress(p.Percent, $"{modeLabel} · {p.Headline}", p.RemainingEta, p.Detail, hudHotkeys);
 
         _ = Task.Run(async () =>
         {
             try
             {
                 var (completed, drawn) = await StrokeEngine.DrawColorLayersAsync(
-                    activeLayers, mode, actions, origin, settings, onHudStatus);
+                    activeLayers,
+                    mode,
+                    actions,
+                    origin,
+                    settings,
+                    onHudStatus,
+                    onHudProgress,
+                    onLayerCompleted: doneLayer => runCompleted.Add(doneLayer));
 
                 Dispatcher.UIThread.Post(() =>
                 {
                     hud.Close();
                     RestoreMainWindow();
-                    SetStatus(completed
-                        ? $"Finished drawing {drawn} color layer(s) [{modeLabel}]!"
-                        : $"Stopped after {drawn}/{activeLayers.Count} layer(s) [{modeLabel}].");
+                    if (completed)
+                    {
+                        _completedLayersLastRun.Clear();
+                        ResumeLayersBtn.IsVisible = false;
+                        SetStatus($"Finished drawing {drawn} color layer(s) [{modeLabel}]!");
+                    }
+                    else
+                    {
+                        foreach (var done in runCompleted)
+                            _completedLayersLastRun.Add(done);
+                        int rem = ColorLayers.Count(l => l.IsEnabled && l.PixelCount > 0 && !_completedLayersLastRun.Contains(l));
+                        if (_completedLayersLastRun.Count > 0 && rem > 0)
+                        {
+                            ResumeLayersBtn.Content = $"Resume ({rem} left)";
+                            ResumeLayersBtn.IsVisible = true;
+                            MainTabControl.SelectedIndex = 1;
+                            SetStatus($"Stopped after {drawn}/{activeLayers.Count} layer(s). Click 'Resume ({rem} left)' in Layers tab to continue!", isWarning: true);
+                        }
+                        else
+                        {
+                            SetStatus($"Stopped after {drawn}/{activeLayers.Count} layer(s) [{modeLabel}].");
+                        }
+                    }
                 });
             }
             catch (Exception ex)
@@ -1268,29 +1706,24 @@ public partial class MainWindow : Window
     private void StartMonoDrawTask(SKBitmap monoBmp, Vector2 origin, DrawSettings settings)
     {
         string modeLabel = FormatDrawModeLabel(settings);
+        string hudHotkeys = FormatHudHotkeyHint();
         SetStatus($"Drawing [{modeLabel} · B&W]...");
 
         var hud = new StatusHudWindow();
         hud.Position = new PixelPoint((int)origin.X + monoBmp.Width + 12, (int)origin.Y);
         hud.Show();
-        hud.UpdateText($"Mode: {modeLabel}\nStarting...");
+        hud.UpdateProgress(0, $"{modeLabel} · B&W Draw", "", "Planning strokes...", hudHotkeys);
 
-        Action<string> onHudStatus = msg =>
-        {
-            string formatted = msg.Contains("Mode:", StringComparison.OrdinalIgnoreCase)
-                || msg.Contains("[Bot]", StringComparison.OrdinalIgnoreCase)
-                || msg.Contains("[Humanize", StringComparison.OrdinalIgnoreCase)
-                ? msg
-                : $"Mode: {modeLabel}\n{msg}";
-            hud.UpdateText(formatted);
-        };
+        Action<string> onHudStatus = msg => hud.UpdateText(msg);
+        Action<DrawProgress> onHudProgress = p =>
+            hud.UpdateProgress(p.Percent, $"{modeLabel} · {p.Headline}", p.RemainingEta, p.Detail, hudHotkeys);
 
         _ = Task.Run(async () =>
         {
             try
             {
                 bool completed = await StrokeEngine.DrawSingleAsync(
-                    monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus);
+                    monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus, manageHotkeys: true, onProgress: onHudProgress);
 
                 Dispatcher.UIThread.Post(() =>
                 {

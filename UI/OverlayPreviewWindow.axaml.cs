@@ -16,6 +16,9 @@ public partial class OverlayPreviewWindow : Window
 {
     public static PixelPoint LastPosition = new(300, 160);
 
+    public KeyCode StartHotkey { get; set; } = KeyCode.VcLeftShift;
+    public KeyCode CancelHotkey { get; set; } = KeyCode.VcLeftAlt;
+
     private Bitmap? _bitmap;
     private Action<Vector2>? _onStart;
     private Action? _onCancel;
@@ -121,17 +124,19 @@ public partial class OverlayPreviewWindow : Window
 
     private void UpdateHint()
     {
-        HintLabel.Text = $"({Position.X}, {Position.Y}) · Left Shift = Start · Left Alt = Cancel";
+        string startName = HotkeyConfig.FormatKeyName(StartHotkey);
+        string cancelName = HotkeyConfig.FormatKeyName(CancelHotkey);
+        HintLabel.Text = $"({Position.X}, {Position.Y}) · {startName} = Start · {cancelName} = Cancel";
     }
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.LeftShift)
+        if (HotkeyConfig.MatchesAvaloniaKey(StartHotkey, e.Key))
         {
             e.Handled = true;
             TriggerStart();
         }
-        else if (e.Key == Key.LeftAlt || e.Key == Key.Escape)
+        else if (HotkeyConfig.MatchesAvaloniaKey(CancelHotkey, e.Key) || e.Key == Key.Escape)
         {
             e.Handled = true;
             TriggerCancel();
@@ -140,11 +145,11 @@ public partial class OverlayPreviewWindow : Window
 
     private void OnGlobalKeyReleased(object? sender, KeyboardHookEventArgs e)
     {
-        if (e.Data.KeyCode == KeyCode.VcLeftShift)
+        if (e.Data.KeyCode == StartHotkey)
         {
             TriggerStart();
         }
-        else if (e.Data.KeyCode == KeyCode.VcLeftAlt)
+        else if (e.Data.KeyCode == CancelHotkey)
         {
             TriggerCancel();
         }

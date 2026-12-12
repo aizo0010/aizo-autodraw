@@ -152,18 +152,25 @@
     <Border Name="TitleBar" Grid.Row="0" Background="#0E0E11" BorderBrush="#222227"
             BorderThickness="0,0,0,1" Padding="12,0,8,0" Cursor="SizeAll"
             ToolTip.Tip="Drag anywhere on this title bar to move the AutoDraw window.">
-      <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
+      <Grid ColumnDefinitions="Auto,8,Auto,*,Auto" Background="Transparent">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
           <Ellipse Width="9" Height="9" Fill="#3B82F6"/>
           <TextBlock Text="AutoDraw made by aizo" FontWeight="Bold" FontSize="13.5"
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.9" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.0" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <Button Name="UpdatePillBtn" Grid.Column="2" IsVisible="False"
+                Background="#143326" BorderBrush="#10B981" BorderThickness="1"
+                Foreground="#6EE7B7" CornerRadius="10" Padding="8,2" MinHeight="20"
+                FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"
+                Content="Update Available"
+                ToolTip.Tip="A newer release of AutoDraw made by aizo is available on GitHub Releases. Click to open."/>
+
+        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
           <Button Name="MinimizeButton" Classes="TitleBarBtn" Width="30" Height="28" Padding="0"
                   FontSize="13" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                   ToolTip.Tip="Minimize AutoDraw to the taskbar.">—</Button>
@@ -216,7 +223,7 @@
             <Slider Name="SizeSlider" Minimum="10" Maximum="200" Value="100"
                     TickFrequency="1" IsSnapToTickEnabled="True" Padding="2,0"
                     ToolTip.Tip="Scale image size (10%-200%). Smaller draws faster with fewer strokes; larger keeps more detail."/>
-            <Grid ColumnDefinitions="Auto,6,*,10,Auto,6,74,10,Auto,6,*,10,Auto">
+            <Grid ColumnDefinitions="Auto,5,*,8,Auto,5,62,8,Auto,5,*,8,Auto,8,Auto">
               <TextBlock Grid.Column="0" Text="W" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
               <TextBox Grid.Column="2" Name="WidthInput" Text="300" HorizontalContentAlignment="Center"
                        ToolTip.Tip="Drawing width in pixels (8-2048). Press Enter to apply."/>
@@ -232,6 +239,10 @@
               <CheckBox Grid.Column="12" Name="LockAspectCheck" IsChecked="True" Content="Lock"
                         FontSize="11.5" VerticalAlignment="Center"
                         ToolTip.Tip="Lock original aspect ratio when changing W or H so the image never stretches."/>
+
+              <Button Grid.Column="14" Name="FitFreeDrawBtn" Classes="SecondaryAction"
+                      Padding="8,5" FontSize="11" Content="Fit 300px" VerticalAlignment="Center"
+                      ToolTip.Tip="Resize image proportionally so its longest side is 300 px — the sweet spot for fast, crisp Roblox Free Draw artwork."/>
             </Grid>
           </StackPanel>
         </Border>
@@ -407,6 +418,9 @@
                     <CheckBox Name="SmoothColorsCheck" IsChecked="False" FontSize="12"
                               Content="Smooth / denoise speckles"
                               ToolTip.Tip="Optional speckle denoising before layering. Off by default (classic) to keep fine details crisp."/>
+                    <CheckBox Name="MergeSimilarCheck" IsChecked="False" FontSize="12"
+                              Content="Merge similar colors"
+                              ToolTip.Tip="Combine nearly identical color shades into one layer to reduce stroke count without changing the look."/>
                     <CheckBox Name="DitherCheck" IsChecked="False" FontSize="12"
                               Content="Floyd-Steinberg dithering"
                               ToolTip.Tip="Blend color gradients with dot patterns. Smoother gradients, but creates many more strokes."/>
@@ -447,8 +461,8 @@
 
           <!-- Layers Tab -->
           <TabItem Header="Layers"
-                   ToolTip.Tip="Layers tab: Inspect every generated color layer, toggle layers on/off, or preview one color at a time.">
-            <Grid Margin="4,8" RowDefinitions="Auto,8,*">
+                   ToolTip.Tip="Layers tab: Inspect every generated color layer, toggle layers on/off, check per-layer ETA, or resume interrupted draws.">
+            <Grid Margin="4,8" RowDefinitions="Auto,6,Auto,8,*">
               <Grid Grid.Row="0" ColumnDefinitions="*,6,*,6,*">
                 <Button Name="SelectAllLayersBtn" Grid.Column="0" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="All"
@@ -461,7 +475,16 @@
                         Padding="4,6" FontSize="11.5" Content="Full Preview"
                         ToolTip.Tip="Show the complete multi-color processed preview again."/>
               </Grid>
-              <ScrollViewer Grid.Row="2">
+              <Grid Grid.Row="2" ColumnDefinitions="*,6,*">
+                <Button Name="HideTinyLayersBtn" Grid.Column="0" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Hide Tiny (&lt;30px)"
+                        ToolTip.Tip="Uncheck tiny noise layers with fewer than 30 pixels to save drawing time without losing detail."/>
+                <Button Name="ResumeLayersBtn" Classes="PrimaryAction" Grid.Column="2" IsVisible="False"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Padding="4,5" FontSize="11" Content="Resume Remaining"
+                        ToolTip.Tip="Uncheck already-finished layers from your last interrupted drawing and immediately resume the remaining layers."/>
+              </Grid>
+              <ScrollViewer Grid.Row="4">
                 <ItemsControl Name="ColorLayersItemsControl" ItemsSource="{Binding ColorLayers}">
                   <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -649,12 +672,61 @@
                 </Border>
 
                 <Border Classes="Card">
-                  <StackPanel Spacing="4">
-                    <TextBlock Text="Hotkeys" FontWeight="SemiBold" FontSize="12.5"/>
-                    <TextBlock Classes="Muted" Text="Left Shift — Start Drawing"/>
-                    <TextBlock Classes="Muted" Text="\ (Backslash) — Pause / Resume"/>
-                    <TextBlock Classes="Muted" Text="Left Alt — Emergency Stop / Cancel"/>
-                    <TextBlock Classes="Muted" Text="Ctrl+V — Paste Image from Clipboard"/>
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="Config Profiles" FontWeight="SemiBold" FontSize="12.5"/>
+                    <TextBlock Classes="SubHint" Text="All settings auto-save on close; switch or save profiles below"/>
+                    <Grid ColumnDefinitions="*,6,Auto">
+                      <ComboBox Name="ProfileCombo" Grid.Column="0" FontSize="11.5" Padding="8,5" MinHeight="28"
+                                HorizontalAlignment="Stretch"
+                                ToolTip.Tip="Select a built-in profile or custom saved profile to apply all drawing and Auto-Color settings at once."/>
+                      <Button Name="ApplyProfileBtn" Grid.Column="2" Classes="SecondaryAction"
+                              Padding="10,5" FontSize="11.5" Content="Apply"
+                              ToolTip.Tip="Apply all settings from the selected profile right now."/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,6,Auto,6,Auto">
+                      <TextBox Name="ProfileNameInput" Grid.Column="0" Watermark="Custom profile name..."
+                               FontSize="11.5" MinHeight="26" Padding="7,4"
+                               ToolTip.Tip="Type a name for your current settings to save as a reusable custom profile."/>
+                      <Button Name="SaveProfileBtn" Grid.Column="2" Padding="9,4" FontSize="11" Content="Save"
+                              ToolTip.Tip="Save your current settings under the typed profile name."/>
+                      <Button Name="DeleteProfileBtn" Grid.Column="4" Padding="8,4" FontSize="11" Content="Del"
+                              ToolTip.Tip="Delete the currently selected custom profile (built-in profiles cannot be deleted)."/>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="Card">
+                  <StackPanel Spacing="5">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Text="Custom Hotkeys" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="ResetHotkeysBtn" Padding="7,2" MinHeight="22" FontSize="10.5" Content="Reset"
+                              ToolTip.Tip="Reset all hotkeys back to defaults (Left Shift, \, Left Alt, ])."/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="Start Drawing" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="StartHotkeyBtn" MinWidth="115" Padding="8,3" MinHeight="24"
+                              FontSize="11" HorizontalContentAlignment="Center" Content="Left Shift"
+                              ToolTip.Tip="Click, then press any key to rebind the Start Drawing hotkey."/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="Pause / Resume" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="PauseHotkeyBtn" MinWidth="115" Padding="8,3" MinHeight="24"
+                              FontSize="11" HorizontalContentAlignment="Center" Content="\ (Backslash)"
+                              ToolTip.Tip="Click, then press any key to rebind the Pause / Resume hotkey."/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="Emergency Stop" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="StopHotkeyBtn" MinWidth="115" Padding="8,3" MinHeight="24"
+                              FontSize="11" HorizontalContentAlignment="Center" Content="Left Alt"
+                              ToolTip.Tip="Click, then press any key to rebind the Emergency Stop / Cancel hotkey."/>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="Skip Current Layer" VerticalAlignment="Center"/>
+                      <Button Grid.Column="1" Name="SkipLayerHotkeyBtn" MinWidth="115" Padding="8,3" MinHeight="24"
+                              FontSize="11" HorizontalContentAlignment="Center" Content="] (Right Bracket)"
+                              ToolTip.Tip="Click, then press any key to rebind the Skip Current Layer hotkey (jumps to next color mid-draw)."/>
+                    </Grid>
+                    <TextBlock Classes="SubHint" Text="Ctrl+V always pastes an image from clipboard"/>
                   </StackPanel>
                 </Border>
               </StackPanel>

@@ -26,6 +26,33 @@ public partial class StatusHudWindow : Window
         });
     }
 
+    public void SetHotkeyHint(string hint)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsVisible)
+                HotkeyHintText.Text = hint;
+        });
+    }
+
+    public void UpdateProgress(double percent, string header, string etaText, string detail, string? hotkeyHint = null)
+    {
+        double clamped = Math.Clamp(percent, 0.0, 100.0);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsVisible) return;
+            ModeHeaderText.Text = header;
+            PercentEtaText.Text = string.IsNullOrWhiteSpace(etaText)
+                ? $"{(int)Math.Round(clamped)}%"
+                : $"{(int)Math.Round(clamped)}% · ~{etaText} left";
+            HudProgressBar.Value = clamped;
+            if (!string.IsNullOrEmpty(detail))
+                StatusText.Text = detail;
+            if (!string.IsNullOrEmpty(hotkeyHint))
+                HotkeyHintText.Text = hotkeyHint;
+        });
+    }
+
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);

@@ -144,6 +144,7 @@ public class ColorLayer : INotifyPropertyChanged, IDisposable
     public SKBitmap MaskBitmap { get; set; } = null!;
     public int PixelCount { get; set; }
     public int StrokeCount { get; set; }
+    public TimeSpan EstimatedDuration { get; set; }
     public Vector2? SwatchPosition { get; set; }
 
     public bool IsEnabled
@@ -161,9 +162,17 @@ public class ColorLayer : INotifyPropertyChanged, IDisposable
 
     public string Hex => $"{Color.Red:X2}{Color.Green:X2}{Color.Blue:X2}";
     public string DisplayHex => $"#{Hex}";
-    public string DisplayText => StrokeCount > 0
-        ? $"#{Hex} ({PixelCount:N0} px · {StrokeCount} strokes)"
-        : $"#{Hex} ({PixelCount:N0} px)";
+    public string DisplayText
+    {
+        get
+        {
+            if (StrokeCount > 0 && EstimatedDuration > TimeSpan.Zero)
+                return $"#{Hex} ({PixelCount:N0} px · {StrokeCount} st · ~{StrokeEngine.FormatDuration(EstimatedDuration)})";
+            if (StrokeCount > 0)
+                return $"#{Hex} ({PixelCount:N0} px · {StrokeCount} strokes)";
+            return $"#{Hex} ({PixelCount:N0} px)";
+        }
+    }
     public IBrush SwatchBrush => new SolidColorBrush(Avalonia.Media.Color.FromRgb(Color.Red, Color.Green, Color.Blue));
 
     public void Dispose() => MaskBitmap?.Dispose();
@@ -179,6 +188,8 @@ public class AutoColorOptions
     public bool AutoSkipBackground { get; set; } = true;
     public int BackgroundTolerance { get; set; } = 22;
     public bool SmoothColors { get; set; } = false;
+    public bool MergeSimilarColors { get; set; } = false;
+    public int MergeColorThreshold { get; set; } = 28;
     public int MinChunkPixels { get; set; } = 1;
     public int ScanlineStep { get; set; } = 2;
     public bool EnableDithering { get; set; } = false;
@@ -251,6 +262,13 @@ public static class ColorEngine
         double dg = g1 - g2;
         double db = b1 - b2;
         return (2.0 + rMean / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - rMean) / 256.0) * db * db;
+    }
+
+    public static bool AreColorsSimilar(SKColor a, SKColor b, int threshold = 28)
+    {
+        int clamped = Math.Clamp(threshold, 5, 100);
+        double maxDist = clamped * 3.0;
+        return ColorDistanceSq(a.Red, a.Green, a.Blue, b.Red, b.Green, b.Blue) <= maxDist * maxDist;
     }
 
     public static string FormatColorTokens(string template, SKColor color)
@@ -671,10 +689,20 @@ public static class ColorEngine
                 labelMap[i] = FindNearestPaletteIndex(srcR[i], srcG[i], srcB[i], palette);
             }
 
+            if (options.MergeSimilarColors && options.Mode == AutoColorMode.QuantizeHex && pCount > 1)
+            {
+                MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold);
+            }
+
             if (options.SmoothColors && pCount > 1)
             {
                 SmoothLabelMap(labelMap, width, height, pCount, passes: 2);
             }
+        }
+
+        if (options.EnableDithering && options.MergeSimilarColors && options.Mode == AutoColorMode.QuantizeHex && pCount > 1)
+        {
+            MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold);
         }
 
         var layerBitmaps = new SKBitmap[pCount];
@@ -753,6 +781,64 @@ public static class ColorEngine
             DetectedBackgroundHex = detectedBgHex,
             AutoSkippedBackgroundPixels = autoSkippedBgPx
         };
+    }
+
+    private static void MergeSimilarLabelClusters(int[] labelMap, List<PaletteEntry> palette, int threshold)
+    {
+        int pCount = palette.Count;
+        if (pCount <= 1) return;
+
+        int[] counts = new int[pCount];
+        for (int i = 0; i < labelMap.Length; i++)
+        {
+            int lbl = labelMap[i];
+            if (lbl >= 0 && lbl < pCount)
+                counts[lbl]++;
+        }
+
+        int[] orderDesc = Enumerable.Range(0, pCount)
+            .OrderByDescending(i => counts[i])
+            .ToArray();
+
+        int[] remap = new int[pCount];
+        for (int i = 0; i < pCount; i++) remap[i] = i;
+
+        var kept = new List<int>(pCount);
+        foreach (int idx in orderDesc)
+        {
+            if (counts[idx] == 0) continue;
+            var col = new SKColor(palette[idx].R, palette[idx].G, palette[idx].B, 255);
+
+            int bestTarget = -1;
+            double bestDistSq = double.MaxValue;
+            foreach (int k in kept)
+            {
+                var targetCol = new SKColor(palette[k].R, palette[k].G, palette[k].B, 255);
+                if (!AreColorsSimilar(col, targetCol, threshold)) continue;
+                double dSq = ColorDistanceSq(col.Red, col.Green, col.Blue, targetCol.Red, targetCol.Green, targetCol.Blue);
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestTarget = k;
+                }
+            }
+
+            if (bestTarget >= 0)
+            {
+                remap[idx] = bestTarget;
+            }
+            else
+            {
+                kept.Add(idx);
+            }
+        }
+
+        for (int i = 0; i < labelMap.Length; i++)
+        {
+            int lbl = labelMap[i];
+            if (lbl >= 0 && lbl < pCount)
+                labelMap[i] = remap[lbl];
+        }
     }
 
     private static void SmoothLabelMap(int[] labelMap, int width, int height, int paletteCount, int passes)
