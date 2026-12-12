@@ -17,6 +17,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AizoAutoDraw.Core;
+using Newtonsoft.Json;
 using SharpHook;
 using SkiaSharp;
 
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
         "AizoAutoDraw");
 
     private static string LastPalettePath => Path.Combine(AppDataDir, "last_palette.json");
+    private static string LastActionsPath => Path.Combine(AppDataDir, "last_actions.json");
 
     private static readonly FilePickerFileType PaletteFileFilter = new("Palette JSON")
     {
@@ -61,6 +63,8 @@ public partial class MainWindow : Window
 
     private readonly HashSet<Control> _hoverHelpWired = new();
     private readonly List<Control> _hoveredTooltipControls = new();
+    private string? _statusOverrideText;
+    private bool _statusOverrideIsWarning;
 
     private DrawMode _drawMode = DrawMode.Bot;
     private int _humanizeStrengthPct = 50;
@@ -203,6 +207,7 @@ public partial class MainWindow : Window
         ClearActionsBtn.Click += (_, _) =>
         {
             MacroActions.Clear();
+            SaveLastActions();
             SetStatus("Cleared all color-switch actions.");
         };
 
@@ -226,6 +231,7 @@ public partial class MainWindow : Window
         RegisterHoverHelpTree(this);
 
         LoadLastPalette();
+        LoadLastActions();
         NativeInput.Start();
     }
 
@@ -240,9 +246,12 @@ public partial class MainWindow : Window
         _displayedBitmap?.Dispose();
     }
 
-    private void SetStatus(string text)
+    private void SetStatus(string text, bool isWarning = false)
     {
         StatusBanner.Text = text;
+        _statusOverrideText = text;
+        _statusOverrideIsWarning = isWarning;
+        UpdateHoverHelpDisplay();
     }
 
     private void RegisterHoverHelpTree(Control? root)
@@ -300,6 +309,8 @@ public partial class MainWindow : Window
         if (sender is not Control ctrl) return;
         if (ToolTip.GetTip(ctrl) is not string tip || string.IsNullOrWhiteSpace(tip)) return;
 
+        _statusOverrideText = null;
+        _statusOverrideIsWarning = false;
         _hoveredTooltipControls.Remove(ctrl);
         _hoveredTooltipControls.Add(ctrl);
         UpdateHoverHelpDisplay();
@@ -315,12 +326,28 @@ public partial class MainWindow : Window
     private void ClearHoverHelp()
     {
         _hoveredTooltipControls.Clear();
+        if (!_statusOverrideIsWarning)
+            _statusOverrideText = null;
         UpdateHoverHelpDisplay();
     }
 
     private void UpdateHoverHelpDisplay()
     {
         if (HoverHelpText is null || HoverHelpCard is null) return;
+
+        if (!string.IsNullOrWhiteSpace(_statusOverrideText))
+        {
+            HoverHelpText.Text = _statusOverrideText;
+            HoverHelpCard.Classes.Set("WarningActive", _statusOverrideIsWarning);
+            HoverHelpCard.Classes.Set("HoverActive", !_statusOverrideIsWarning);
+            if (HoverHelpIcon is not null)
+                HoverHelpIcon.Text = _statusOverrideIsWarning ? "!" : "?";
+            return;
+        }
+
+        HoverHelpCard.Classes.Set("WarningActive", false);
+        if (HoverHelpIcon is not null)
+            HoverHelpIcon.Text = "?";
 
         for (int i = _hoveredTooltipControls.Count - 1; i >= 0; i--)
         {
@@ -795,6 +822,7 @@ public partial class MainWindow : Window
             MacroActions.Clear();
             foreach (var action in ColorEngine.BuildHexMacro(new Vector2(x, y), includeHash))
                 MacroActions.Add(action);
+            SaveLastActions();
             SetStatus($"Hex macro set @ ({x}, {y}) ({MacroActions.Count} steps). Ready to Process Image!");
         });
     }
@@ -809,6 +837,7 @@ public partial class MainWindow : Window
     public void RemoveMacroAction(MacroAction action)
     {
         MacroActions.Remove(action);
+        SaveLastActions();
     }
 
     private async Task SavePaletteAsync()
@@ -870,6 +899,32 @@ public partial class MainWindow : Window
         catch { /* ignore persistence errors */ }
     }
 
+    private void SaveLastActions()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppDataDir);
+            string json = JsonConvert.SerializeObject(MacroActions.ToList(), Formatting.Indented);
+            File.WriteAllText(LastActionsPath, json);
+        }
+        catch { /* ignore persistence errors */ }
+    }
+
+    private void LoadLastActions()
+    {
+        try
+        {
+            if (!File.Exists(LastActionsPath)) return;
+            string json = File.ReadAllText(LastActionsPath);
+            var loaded = JsonConvert.DeserializeObject<List<MacroAction>>(json);
+            if (loaded is null) return;
+            MacroActions.Clear();
+            foreach (var action in loaded)
+                MacroActions.Add(action);
+        }
+        catch { /* ignore persistence errors */ }
+    }
+
     // Processing & Drawing
     private DrawSettings ReadDrawSettings()
     {
@@ -918,7 +973,7 @@ public partial class MainWindow : Window
     {
         if (_resizedBitmap is null)
         {
-            if (showErrors) SetStatus("Please open or paste an image first.");
+            if (showErrors) SetStatus("Please open or paste an image first.", isWarning: true);
             return false;
         }
 
@@ -930,7 +985,11 @@ public partial class MainWindow : Window
             var opts = ReadAutoColorOptions(drawSettings);
             if (opts.Mode == AutoColorMode.PaletteSwatches && opts.Swatches.Count == 0)
             {
-                if (showErrors) SetStatus("Pick swatches from screen first, or switch to K-Means Quantize mode.");
+                if (showErrors)
+                {
+                    MainTabControl.SelectedIndex = 0;
+                    SetStatus("Pick swatches from screen first, or switch to K-Means Quantize mode.", isWarning: true);
+                }
                 return false;
             }
 
@@ -946,8 +1005,17 @@ public partial class MainWindow : Window
 
             UpdateDisplayedBitmap(_autoColorResult.QuantizedPreview);
             int totalPx = _autoColorResult.Layers.Sum(l => l.PixelCount);
+            if (ColorLayers.Count == 0)
+            {
+                if (showErrors)
+                {
+                    MainTabControl.SelectedIndex = 0;
+                    SetStatus("No drawable pixels found. Lower White Skip Threshold or uncheck Skip white.", isWarning: true);
+                }
+                return false;
+            }
             SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes ({totalPx:N0} px).");
-            return ColorLayers.Count > 0;
+            return true;
         }
         else
         {
@@ -995,54 +1063,68 @@ public partial class MainWindow : Window
 
     private void BeginDrawing()
     {
-        if (StrokeEngine.IsRunning) return;
-        StopScreenPickers();
-
-        bool isAutoColor = AutoColorEnableCheck.IsChecked == true;
-        if ((isAutoColor && _autoColorResult is null) || (!isAutoColor && _monoProcessedBitmap is null))
+        try
         {
-            if (!ProcessCurrentImage(showErrors: true))
-                return;
-        }
-
-        var drawSettings = ReadDrawSettings();
-
-        if (isAutoColor)
-        {
-            var activeLayers = ColorLayers.Where(l => l.IsEnabled && l.PixelCount > 0).ToList();
-            if (activeLayers.Count == 0)
+            if (StrokeEngine.IsRunning)
             {
-                SetStatus("Enable at least one color layer in the Layers tab before drawing.");
+                SetStatus("Drawing is already running. Press Left Alt to stop.", isWarning: true);
                 return;
             }
+            StopScreenPickers();
 
-            var mode = AutoColorModeCombo.SelectedIndex == 0 ? AutoColorMode.PaletteSwatches : AutoColorMode.QuantizeHex;
-            if (mode == AutoColorMode.QuantizeHex && MacroActions.Count == 0 && !drawSettings.PauseBetweenLayers)
+            bool isAutoColor = AutoColorEnableCheck.IsChecked == true;
+            if ((isAutoColor && _autoColorResult is null) || (!isAutoColor && _monoProcessedBitmap is null))
             {
-                SetStatus("Click 'Quick Pick Hex Input Box' first, or enable 'Pause between colors (manual)'.");
-                return;
+                if (!ProcessCurrentImage(showErrors: true))
+                    return;
             }
 
-            var actionsSnapshot = MacroActions.ToList();
-            var previewBmp = _autoColorResult!.QuantizedPreview;
-            WindowState = WindowState.Minimized;
+            var drawSettings = ReadDrawSettings();
 
-            var overlay = new OverlayPreviewWindow();
-            overlay.ShowForAlignment(
-                previewBmp,
-                onStart: origin => StartColorDrawTask(activeLayers, mode, actionsSnapshot, origin, drawSettings, previewBmp.Width, previewBmp.Height),
-                onCancel: RestoreMainWindow);
+            if (isAutoColor)
+            {
+                var activeLayers = ColorLayers.Where(l => l.IsEnabled && l.PixelCount > 0).ToList();
+                if (activeLayers.Count == 0)
+                {
+                    MainTabControl.SelectedIndex = 1;
+                    SetStatus("Enable at least one color layer in the Layers tab before drawing.", isWarning: true);
+                    return;
+                }
+
+                var mode = AutoColorModeCombo.SelectedIndex == 0 ? AutoColorMode.PaletteSwatches : AutoColorMode.QuantizeHex;
+                if (mode == AutoColorMode.QuantizeHex && MacroActions.Count == 0 && !drawSettings.PauseBetweenLayers)
+                {
+                    MainTabControl.SelectedIndex = 0;
+                    SetStatus("Click 'Quick Pick Hex Input Box' first, or enable 'Pause between colors (manual)'.", isWarning: true);
+                    return;
+                }
+
+                var actionsSnapshot = MacroActions.ToList();
+                var previewBmp = _autoColorResult!.QuantizedPreview;
+
+                var overlay = new OverlayPreviewWindow();
+                overlay.ShowForAlignment(
+                    previewBmp,
+                    onStart: origin => StartColorDrawTask(activeLayers, mode, actionsSnapshot, origin, drawSettings, previewBmp.Width, previewBmp.Height),
+                    onCancel: RestoreMainWindow);
+                WindowState = WindowState.Minimized;
+            }
+            else
+            {
+                var monoBmp = _monoProcessedBitmap!;
+
+                var overlay = new OverlayPreviewWindow();
+                overlay.ShowForAlignment(
+                    monoBmp,
+                    onStart: origin => StartMonoDrawTask(monoBmp, origin, drawSettings),
+                    onCancel: RestoreMainWindow);
+                WindowState = WindowState.Minimized;
+            }
         }
-        else
+        catch (Exception ex)
         {
-            var monoBmp = _monoProcessedBitmap!;
-            WindowState = WindowState.Minimized;
-
-            var overlay = new OverlayPreviewWindow();
-            overlay.ShowForAlignment(
-                monoBmp,
-                onStart: origin => StartMonoDrawTask(monoBmp, origin, drawSettings),
-                onCancel: RestoreMainWindow);
+            RestoreMainWindow();
+            SetStatus($"Could not start drawing: {ex.Message}", isWarning: true);
         }
     }
 
@@ -1075,17 +1157,29 @@ public partial class MainWindow : Window
 
         _ = Task.Run(async () =>
         {
-            var (completed, drawn) = await StrokeEngine.DrawColorLayersAsync(
-                activeLayers, mode, actions, origin, settings, onHudStatus);
-
-            Dispatcher.UIThread.Post(() =>
+            try
             {
-                hud.Close();
-                RestoreMainWindow();
-                SetStatus(completed
-                    ? $"Finished drawing {drawn} color layer(s) [{modeLabel}]!"
-                    : $"Stopped after {drawn}/{activeLayers.Count} layer(s) [{modeLabel}].");
-            });
+                var (completed, drawn) = await StrokeEngine.DrawColorLayersAsync(
+                    activeLayers, mode, actions, origin, settings, onHudStatus);
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    hud.Close();
+                    RestoreMainWindow();
+                    SetStatus(completed
+                        ? $"Finished drawing {drawn} color layer(s) [{modeLabel}]!"
+                        : $"Stopped after {drawn}/{activeLayers.Count} layer(s) [{modeLabel}].");
+                });
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    hud.Close();
+                    RestoreMainWindow();
+                    SetStatus($"Drawing error: {ex.Message}", isWarning: true);
+                });
+            }
         });
     }
 
@@ -1111,17 +1205,29 @@ public partial class MainWindow : Window
 
         _ = Task.Run(async () =>
         {
-            bool completed = await StrokeEngine.DrawSingleAsync(
-                monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus);
-
-            Dispatcher.UIThread.Post(() =>
+            try
             {
-                hud.Close();
-                RestoreMainWindow();
-                SetStatus(completed
-                    ? $"Finished B&W drawing [{modeLabel}]!"
-                    : $"Drawing stopped [{modeLabel}].");
-            });
+                bool completed = await StrokeEngine.DrawSingleAsync(
+                    monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus);
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    hud.Close();
+                    RestoreMainWindow();
+                    SetStatus(completed
+                        ? $"Finished B&W drawing [{modeLabel}]!"
+                        : $"Drawing stopped [{modeLabel}].");
+                });
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    hud.Close();
+                    RestoreMainWindow();
+                    SetStatus($"Drawing error: {ex.Message}", isWarning: true);
+                });
+            }
         });
     }
 

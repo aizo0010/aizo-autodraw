@@ -124,6 +124,27 @@
     <Style Selector="Border.HoverHelpCard.HoverActive TextBlock.HoverHelpText">
       <Setter Property="Foreground" Value="#E4E4E7" />
     </Style>
+    <Style Selector="Border.HoverHelpCard.WarningActive">
+      <Setter Property="Background" Value="#241608" />
+      <Setter Property="BorderBrush" Value="#F59E0B" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard.WarningActive TextBlock.HoverHelpText">
+      <Setter Property="Foreground" Value="#FEF08A" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard Border#HoverHelpBadge">
+      <Setter Property="Background" Value="#172554" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard.WarningActive Border#HoverHelpBadge">
+      <Setter Property="Background" Value="#451A03" />
+      <Setter Property="BorderBrush" Value="#F59E0B" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard TextBlock#HoverHelpIcon">
+      <Setter Property="Foreground" Value="#93C5FD" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard.WarningActive TextBlock#HoverHelpIcon">
+      <Setter Property="Foreground" Value="#FDE68A" />
+    </Style>
   </Window.Styles>
 
   <Grid RowDefinitions="40,*">
@@ -138,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.6" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.7" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -620,10 +641,10 @@
       <!-- Live Instruction Bar -->
       <Border Name="HoverHelpCard" Grid.Row="2" Grid.Column="2" Classes="HoverHelpCard">
         <Grid ColumnDefinitions="Auto,8,*" VerticalAlignment="Center">
-          <Border Grid.Column="0" Width="18" Height="18" CornerRadius="9"
-                  Background="#172554" BorderBrush="#3B82F6" BorderThickness="1"
+          <Border Name="HoverHelpBadge" Grid.Column="0" Width="18" Height="18" CornerRadius="9"
+                  BorderThickness="1"
                   VerticalAlignment="Center">
-            <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="#93C5FD"
+            <TextBlock Name="HoverHelpIcon" Text="?" FontSize="11" FontWeight="Bold"
                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <TextBlock Name="HoverHelpText" Grid.Column="2" Classes="HoverHelpText"
