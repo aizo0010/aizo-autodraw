@@ -51,24 +51,59 @@ public partial class MainWindow : Window
     private bool _updatingDimensions;
     private bool _isPickingSwatches;
     private bool _isPickingHexBox;
+    private bool _isDraggingWindow;
+    private PixelPoint _dragStartWindowPos;
+    private (int X, int Y) _dragStartCursor;
 
     public MainWindow()
     {
         DataContext = this;
         InitializeComponent();
 
-        // Native Win32 drag (works 100% smoothly on Windows including Snap)
+        // Smooth screen-coordinate window dragging (works on any borderless/BorderOnly window!)
         TitleBar.PointerPressed += (_, e) =>
         {
             if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             {
-                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
-                    NativeInput.StartNativeWindowDrag(hwnd);
-                else
-                    BeginMoveDrag(e);
+                _isDraggingWindow = true;
+                _dragStartWindowPos = Position;
+                var pt = NativeInput.GetCursorScreenPos();
+                if (pt.X == 0 && pt.Y == 0)
+                {
+                    var scr = this.PointToScreen(e.GetPosition(this));
+                    pt = (scr.X, scr.Y);
+                }
+                _dragStartCursor = pt;
+                e.Pointer.Capture(TitleBar);
+                e.Handled = true;
             }
         };
+        TitleBar.PointerMoved += (_, e) =>
+        {
+            if (!_isDraggingWindow) return;
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                _isDraggingWindow = false;
+                e.Pointer.Capture(null);
+                return;
+            }
+            var cur = NativeInput.GetCursorScreenPos();
+            if (cur.X == 0 && cur.Y == 0)
+            {
+                var scr = this.PointToScreen(e.GetPosition(this));
+                cur = (scr.X, scr.Y);
+            }
+            Position = new PixelPoint(
+                _dragStartWindowPos.X + (cur.X - _dragStartCursor.X),
+                _dragStartWindowPos.Y + (cur.Y - _dragStartCursor.Y));
+        };
+        TitleBar.PointerReleased += (_, e) =>
+        {
+            if (!_isDraggingWindow) return;
+            _isDraggingWindow = false;
+            e.Pointer.Capture(null);
+        };
+        TitleBar.PointerCaptureLost += (_, _) => _isDraggingWindow = false;
 
         MinimizeButton.Click += (_, _) => WindowState = WindowState.Minimized;
         CloseButton.Click += (_, _) => Close();

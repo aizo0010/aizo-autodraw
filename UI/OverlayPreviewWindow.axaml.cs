@@ -20,11 +20,17 @@ public partial class OverlayPreviewWindow : Window
     private Action<Vector2>? _onStart;
     private Action? _onCancel;
     private bool _hooked;
+    private bool _isDragging;
+    private PixelPoint _dragStartPos;
+    private (int X, int Y) _dragStartCursor;
 
     public OverlayPreviewWindow()
     {
         InitializeComponent();
         DragSurface.PointerPressed += OnSurfacePointerPressed;
+        DragSurface.PointerMoved += OnSurfacePointerMoved;
+        DragSurface.PointerReleased += OnSurfacePointerReleased;
+        DragSurface.PointerCaptureLost += (_, _) => _isDragging = false;
         PositionChanged += OnWindowPositionChanged;
         Closing += OnWindowClosing;
     }
@@ -68,12 +74,34 @@ public partial class OverlayPreviewWindow : Window
     {
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
-            var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
-                NativeInput.StartNativeWindowDrag(hwnd);
-            else
-                BeginMoveDrag(e);
+            _isDragging = true;
+            _dragStartPos = Position;
+            _dragStartCursor = NativeInput.GetCursorScreenPos();
+            e.Pointer.Capture(DragSurface);
+            e.Handled = true;
         }
+    }
+
+    private void OnSurfacePointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDragging) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            _isDragging = false;
+            e.Pointer.Capture(null);
+            return;
+        }
+        var cur = NativeInput.GetCursorScreenPos();
+        Position = new PixelPoint(
+            _dragStartPos.X + (cur.X - _dragStartCursor.X),
+            _dragStartPos.Y + (cur.Y - _dragStartCursor.Y));
+    }
+
+    private void OnSurfacePointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDragging) return;
+        _isDragging = false;
+        e.Pointer.Capture(null);
     }
 
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)

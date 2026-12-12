@@ -106,6 +106,13 @@ public static class NativeInput
         }
     }
 
+    public static (int X, int Y) GetCursorScreenPos()
+    {
+        if (!OperatingSystem.IsWindows())
+            return ((int)MousePos.X, (int)MousePos.Y);
+        return GetCursorPos(out POINT pt) ? (pt.X, pt.Y) : ((int)MousePos.X, (int)MousePos.Y);
+    }
+
     public static void StartNativeWindowDrag(IntPtr hwnd)
     {
         if (!OperatingSystem.IsWindows() || hwnd == IntPtr.Zero) return;
@@ -414,6 +421,9 @@ public static class NativeInput
 
     [DllImport("gdi32.dll")]
     private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
