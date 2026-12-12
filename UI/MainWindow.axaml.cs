@@ -160,10 +160,10 @@ public partial class MainWindow : Window
         ClickDelayInput.TextChanged += (_, _) => UpdatePresetSelection();
         FreeDrawBypassCheck.IsCheckedChanged += (_, _) => UpdatePresetSelection();
 
-        PresetFreeDrawSafeBtn.Click += (_, _) =>
-            ApplySpeedPreset(10000L, 600, freeDrawBypass: true, "Free Draw Safe");
-        PresetFreeDrawFastBtn.Click += (_, _) =>
-            ApplySpeedPreset(7500L, 550, freeDrawBypass: true, "Free Draw Fast");
+        PresetFreeDrawClassicBtn.Click += (_, _) =>
+            ApplySpeedPreset(10000L, 600, freeDrawBypass: true, "Free Draw Classic");
+        PresetFreeDraw7500Btn.Click += (_, _) =>
+            ApplySpeedPreset(7500L, 600, freeDrawBypass: true, "Free Draw 7500");
         PresetTurboPaintBtn.Click += (_, _) =>
             ApplySpeedPreset(2500L, 50, freeDrawBypass: false, "Turbo / Paint");
 
@@ -420,15 +420,15 @@ public partial class MainWindow : Window
 
     private void UpdatePresetSelection()
     {
-        if (PresetFreeDrawSafeBtn is null || PresetFreeDrawFastBtn is null || PresetTurboPaintBtn is null)
+        if (PresetFreeDrawClassicBtn is null || PresetFreeDraw7500Btn is null || PresetTurboPaintBtn is null)
             return;
 
         bool hasTicks = long.TryParse(IntervalTicksInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ticks);
         bool hasDelay = int.TryParse(ClickDelayInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int delay);
         bool bypass = FreeDrawBypassCheck.IsChecked == true;
 
-        PresetFreeDrawSafeBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 10000L && delay == 600 && bypass);
-        PresetFreeDrawFastBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 7500L && delay == 550 && bypass);
+        PresetFreeDrawClassicBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 10000L && delay == 600 && bypass);
+        PresetFreeDraw7500Btn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 7500L && delay == 600 && bypass);
         PresetTurboPaintBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 2500L && delay == 50 && !bypass);
     }
 
@@ -877,7 +877,7 @@ public partial class MainWindow : Window
             ? Math.Clamp(t, 1000L, 500000L) : 10000L;
         int clickDelayMs = int.TryParse(ClickDelayInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d)
             ? Math.Clamp(d, 0, 5000) : 600;
-        int minPx = int.TryParse(MinSpeckleInput.Text, out var m) ? Math.Clamp(m, 1, 5000) : 12;
+        int minPx = int.TryParse(MinSpeckleInput.Text, out var m) ? Math.Clamp(m, 1, 5000) : 1;
         int scanStep = int.TryParse(ScanlineStepInput.Text, out var sc) ? Math.Clamp(sc, 1, 6) : 2;
         int switchMs = int.TryParse(SwitchDelayInput.Text, out var sw) ? Math.Clamp(sw, 50, 5000) : 250;
 

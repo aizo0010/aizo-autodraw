@@ -25,7 +25,7 @@ public enum DrawMode
 
 public class DrawSettings
 {
-    public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.FastFillZigZag;
+    public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public DrawMode Mode { get; set; } = DrawMode.Bot;
     public double HumanizeStrength { get; set; } = 0.5;
     public long IntervalTicks { get; set; } = 10000;
@@ -43,7 +43,7 @@ public class DrawSettings
         set => ClickDelayMs = Math.Max(0, value);
     }
 
-    public int MinChunkPixels { get; set; } = 12;
+    public int MinChunkPixels { get; set; } = 1;
     public int ScanlineStep { get; set; } = 2;
     public bool FreeDrawBypass { get; set; } = true;
     public int ColorSwitchDelayMs { get; set; } = 250;
@@ -234,7 +234,7 @@ public static class StrokeEngine
         return OrderStrokesNearestNeighbor(strokes);
     }
 
-    public static List<List<Vector2>> GenerateDfsStrokes(byte[,] sourceMask, int minChunkPixels = 12, bool edgeOnly = false)
+    public static List<List<Vector2>> GenerateDfsStrokes(byte[,] sourceMask, int minChunkPixels = 1, bool edgeOnly = false)
     {
         int width = sourceMask.GetLength(0);
         int height = sourceMask.GetLength(1);
@@ -325,8 +325,9 @@ public static class StrokeEngine
                     if (!moved) break;
                 }
 
+                // Classic DFS: preserve every connected 1-px step so Roblox draws crisp continuous lines
                 if (path.Count >= Math.Min(3, Math.Max(1, minChunkPixels)))
-                    strokes.Add(SimplifyStroke(path, maxStep: 3));
+                    strokes.Add(path);
             }
         }
 
@@ -713,34 +714,23 @@ public static class StrokeEngine
             return Math.Max(0, (int)Math.Round(jittered));
         }
 
-        // Roblox Free Draw anti-spam protection:
-        // Enforce a safe unified post-stroke cooldown (no double-sleep) so consecutive line
-        // commits stay safely below Free Draw's rolling anti-spam threshold.
-        double elapsed = Math.Max(0.0, strokeElapsedMs);
-        int effectiveFloor;
-        if (elapsed < 200.0 || strokePointCount < 25)
-        {
-            int shortTarget = Math.Max(baseCooldown, 650);
-            int wallClockPad = (int)Math.Ceiling(Math.Max(0.0, 680.0 - elapsed));
-            effectiveFloor = Math.Max(shortTarget, Math.Min(wallClockPad, shortTarget + 50));
-        }
-        else
-        {
-            effectiveFloor = Math.Max(baseCooldown, 550);
-        }
+        // Classic 1000 ms Roblox Free Draw bypass:
+        // Enforce a full >= 1000 ms minimum cooldown per stroke (or ClickDelayMs if higher)
+        // so consecutive line commits never trigger "You're making lines too fast. Please slow down."
+        int classicFloor = Math.Max(baseCooldown, 1000);
 
-        // Brief 150 ms breather every 10 strokes so Free Draw's rolling anti-spam bucket drains cleanly
-        if (strokeIndex >= 0 && (strokeIndex + 1) % 10 == 0)
+        // Extra gentle breather every 10 strokes if a burst of very short strokes occurred
+        if (strokeIndex >= 0 && (strokeIndex + 1) % 10 == 0 && (strokeElapsedMs < 200.0 || strokePointCount < 25))
         {
-            effectiveFloor += 150;
+            classicFloor += 150;
         }
 
         if (!isHumanize)
-            return effectiveFloor;
+            return classicFloor;
 
-        // Humanize mode jitters strictly at or above the safe floor when FreeDrawBypass is active
-        double extraJitter = rand!.NextDouble() * (50.0 + 70.0 * strength);
-        return effectiveFloor + (int)Math.Round(extraJitter);
+        // Humanize mode adds light positive jitter strictly at or above the 1000 ms floor
+        double extraJitter = rand!.NextDouble() * (60.0 + 90.0 * strength);
+        return classicFloor + (int)Math.Round(extraJitter);
     }
 
     public static List<List<Vector2>> EnforceFreeDrawMaxStrokeLength(
@@ -806,35 +796,6 @@ public static class StrokeEngine
 
     private static int PickWeightedIndex(int[] indices, double strength, Random rand) =>
         indices[PickWeightedSlot(indices.Length, strength, rand)];
-
-    private static List<Vector2> SimplifyStroke(List<Vector2> raw, int maxStep = 3)
-    {
-        if (raw.Count <= 2) return raw;
-        var result = new List<Vector2>(raw.Count / 2 + 2) { raw[0] };
-        Vector2 lastKept = raw[0];
-        Vector2 prevDir = raw[1] - raw[0];
-        int runLen = 1;
-
-        for (int i = 1; i < raw.Count - 1; i++)
-        {
-            Vector2 nextDir = raw[i + 1] - raw[i];
-            if (nextDir == prevDir && runLen < maxStep)
-            {
-                runLen++;
-                continue;
-            }
-
-            result.Add(raw[i]);
-            lastKept = raw[i];
-            prevDir = nextDir;
-            runLen = 1;
-        }
-
-        if (raw[^1] != lastKept)
-            result.Add(raw[^1]);
-
-        return result;
-    }
 
     private static List<List<Vector2>> OrderStrokesNearestNeighbor(List<List<Vector2>> strokes)
     {
@@ -983,58 +944,78 @@ public static class StrokeEngine
                         if (isHumanize)
                         {
                             var arc = BuildHumanizedArc(curPos, targetPos, strength, rng);
-                            for (int i = 1; i < arc.Count; i++)
+                            int subSteps = Vector2.Distance(curPos, targetPos) >= 15f ? 3 : 1;
+                            int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
+                            int microIdx = 0;
+
+                            for (int i = 1; i < arc.Count && !_haltRequested; i++)
                             {
-                                if (_haltRequested) break;
-                                NativeInput.MoveTo((int)MathF.Round(arc[i].X), (int)MathF.Round(arc[i].Y));
-                                double u = arc.Count > 2 ? (i - 1) / (double)(arc.Count - 2) : 0.5;
-                                double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
-                                long arcTick = (long)Math.Round((9_500.0 + 4_500.0 * edge) * (0.88 + rng!.NextDouble() * 0.24));
-                                await NativeInput.WaitTicks(arcTick);
+                                Vector2 segStart = arc[i - 1];
+                                Vector2 segEnd = arc[i];
+                                for (int sub = 1; sub <= subSteps; sub++)
+                                {
+                                    if (_haltRequested) break;
+                                    var pt = sub == subSteps
+                                        ? segEnd
+                                        : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
+                                    NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
+                                    double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
+                                    double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
+                                    long arcTick = (long)Math.Round((24_000.0 + 12_000.0 * edge) * (0.88 + rng!.NextDouble() * 0.24));
+                                    await NativeInput.WaitTicks(arcTick);
+                                    microIdx++;
+                                }
                             }
 
                             if (_haltRequested) break;
 
-                            // Gentle hover settle so game cursor registers press cleanly
-                            NativeInput.MoveTo(Math.Max(0, x - 1), y);
-                            await NativeInput.WaitMs(3.5 + rng!.NextDouble() * 3.0);
+                            // Classic reliable mouse-down settle + 1px wake nudge for Roblox 60 Hz input loop
                             NativeInput.MoveTo(x, y);
-                            await NativeInput.WaitMs(4.0 + rng.NextDouble() * 6.0);
-
+                            await NativeInput.WaitMs(8.0 + rng!.NextDouble() * 6.0);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(18.0 + rng.NextDouble() * 7.0);
+                            await NativeInput.WaitMs(32.0 + rng.NextDouble() * 10.0);
+
+                            NativeInput.MoveTo(Math.Max(0, x - 1), y);
+                            await NativeInput.WaitMs(5.0 + rng.NextDouble() * 4.0);
+                            NativeInput.MoveTo(x, y);
+                            await NativeInput.WaitMs(5.0 + rng.NextDouble() * 4.0);
                         }
                         else
                         {
+                            // Classic smooth multi-step lerp (~80-100 micro-steps for non-trivial jumps, ~160-200 ms)
                             float dist = Vector2.Distance(curPos, targetPos);
-                            int lerpSteps = Math.Clamp((int)(dist / 14f), 4, 20);
+                            int lerpSteps = dist < 10f
+                                ? Math.Max(4, (int)MathF.Ceiling(dist))
+                                : Math.Clamp((int)MathF.Round(70f + dist * 0.15f), 80, 100);
 
                             for (int i = 1; i <= lerpSteps; i++)
                             {
+                                if (_haltRequested) break;
                                 var pt = Vector2.Lerp(curPos, targetPos, i / (float)lerpSteps);
-                                NativeInput.MoveTo((int)pt.X, (int)pt.Y);
-                                await NativeInput.WaitTicks(12_000L);
+                                NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
+                                await NativeInput.WaitTicks(20_000L);
                             }
 
-                            // Short wake nudge so game cursor registers hover cleanly
-                            for (int i = 0; i < 2; i++)
-                            {
-                                NativeInput.MoveTo(Math.Max(0, x - 1), y);
-                                await NativeInput.WaitMs(5);
-                                NativeInput.MoveTo(x, y);
-                                await NativeInput.WaitMs(5);
-                            }
+                            if (_haltRequested) break;
 
+                            // Classic reliable mouse-down settle (35 ms) + subtle 1px wake nudge for Roblox 60 Hz loop
+                            NativeInput.MoveTo(x, y);
+                            await NativeInput.WaitMs(10);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(25);
+                            await NativeInput.WaitMs(35);
+
+                            NativeInput.MoveTo(Math.Max(0, x - 1), y);
+                            await NativeInput.WaitMs(6);
+                            NativeInput.MoveTo(x, y);
+                            await NativeInput.WaitMs(6);
                         }
                     }
                     else if (settings.FreeDrawBypass && pIdx % bypassSplitAt == 0)
                     {
                         NativeInput.MouseUp(right: false);
-                        await NativeInput.WaitMs(isHumanize ? (12.0 + rng!.NextDouble() * 8.0) : 15.0);
+                        await NativeInput.WaitMs(isHumanize ? (18.0 + rng!.NextDouble() * 6.0) : 20.0);
                         NativeInput.MouseDown(right: false);
-                        await NativeInput.WaitMs(isHumanize ? (18.0 + rng!.NextDouble() * 7.0) : 20.0);
+                        await NativeInput.WaitMs(isHumanize ? (32.0 + rng!.NextDouble() * 10.0) : 35.0);
                     }
 
                     if (IsPaused)
@@ -1049,14 +1030,14 @@ public static class StrokeEngine
                             await NativeInput.MoveHumanizedToAsync(x, y, strength, rng);
                             await NativeInput.WaitMs(28.0 + rng!.NextDouble() * 16.0);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(18.0 + rng.NextDouble() * 7.0);
+                            await NativeInput.WaitMs(32.0 + rng.NextDouble() * 10.0);
                         }
                         else
                         {
                             NativeInput.MoveTo(x, y);
                             await NativeInput.WaitMs(40);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(25);
+                            await NativeInput.WaitMs(35);
                         }
                     }
 
@@ -1076,13 +1057,13 @@ public static class StrokeEngine
                 if (isHumanize)
                 {
                     if (!_haltRequested)
-                        await NativeInput.WaitMs(12.0 + rng!.NextDouble() * 6.0);
+                        await NativeInput.WaitMs(18.0 + rng!.NextDouble() * 6.0);
                     NativeInput.MouseUp(right: false);
                 }
                 else
                 {
                     if (!_haltRequested)
-                        await NativeInput.WaitMs(15);
+                        await NativeInput.WaitMs(20);
                     NativeInput.MouseUp(right: false);
                 }
 
@@ -1105,7 +1086,7 @@ public static class StrokeEngine
                     else if (!manageHotkeys && settings.FreeDrawBypass)
                     {
                         // Keep a safe buffer between the last stroke of this layer and the next color layer
-                        int layerTailMs = Math.Min(cooldownMs, 300);
+                        int layerTailMs = Math.Min(cooldownMs, 500);
                         if (layerTailMs > 0)
                             await NativeInput.WaitMs(layerTailMs);
                     }

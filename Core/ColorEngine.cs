@@ -175,9 +175,9 @@ public class AutoColorOptions
     public int QuantizationColors { get; set; } = 16;
     public byte AlphaThreshold { get; set; } = 128;
     public bool SkipNearWhite { get; set; } = true;
-    public byte WhiteThreshold { get; set; } = 225;
-    public bool SmoothColors { get; set; } = true;
-    public int MinChunkPixels { get; set; } = 12;
+    public byte WhiteThreshold { get; set; } = 240;
+    public bool SmoothColors { get; set; } = false;
+    public int MinChunkPixels { get; set; } = 1;
     public int ScanlineStep { get; set; } = 2;
     public bool EnableDithering { get; set; } = false;
     public bool DrawDarkestLast { get; set; } = true;

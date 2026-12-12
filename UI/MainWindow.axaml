@@ -68,9 +68,9 @@
       <Setter Property="BorderBrush" Value="#25252C" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="6" />
-      <Setter Property="Padding" Value="3,5" />
+      <Setter Property="Padding" Value="2,5" />
       <Setter Property="MinHeight" Value="26" />
-      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontSize" Value="10" />
       <Setter Property="FontWeight" Value="Medium" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -138,7 +138,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.5" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.6" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -364,16 +364,16 @@
                               ToolTip.Tip="Skip white and near-white background pixels so AutoDraw doesn't waste time painting blank canvas."/>
                     <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Grid.Column="0" Classes="Muted" Text="White Skip Threshold" VerticalAlignment="Center"/>
-                      <TextBlock Grid.Column="1" Name="WhiteThresholdLabel" Text="225" FontSize="11.5"
+                      <TextBlock Grid.Column="1" Name="WhiteThresholdLabel" Text="240" FontSize="11.5"
                                  FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
                     </Grid>
-                    <Slider Name="WhiteThresholdSlider" Minimum="180" Maximum="255" Value="225"
+                    <Slider Name="WhiteThresholdSlider" Minimum="180" Maximum="255" Value="240"
                             TickFrequency="1" IsSnapToTickEnabled="True"
-                            ToolTip.Tip="White Skip Threshold (180-255): Brightness cutoff for skipping blank canvas. Lower skips off-white; higher only pure white."/>
+                            ToolTip.Tip="White Skip Threshold (180-255, classic default 240): Brightness cutoff for skipping blank canvas. Lower skips off-white; higher only pure white."/>
                     <TextBlock Classes="SubHint" Text="Lower skips off-white paper; higher pure white"/>
-                    <CheckBox Name="SmoothColorsCheck" IsChecked="True" FontSize="12"
+                    <CheckBox Name="SmoothColorsCheck" IsChecked="False" FontSize="12"
                               Content="Smooth / denoise speckles"
-                              ToolTip.Tip="Clean up tiny stray pixel specks before building layers for cleaner fills and fewer strokes."/>
+                              ToolTip.Tip="Optional speckle denoising before layering. Off by default (classic) to keep fine details crisp."/>
                     <CheckBox Name="DitherCheck" IsChecked="False" FontSize="12"
                               Content="Floyd-Steinberg dithering"
                               ToolTip.Tip="Blend color gradients with dot patterns. Smoother gradients, but creates many more strokes."/>
@@ -384,8 +384,8 @@
                     <Grid ColumnDefinitions="*,6,*,6,*" Margin="0,2,0,0">
                       <StackPanel Grid.Column="0" Spacing="3">
                         <TextBlock Classes="Muted" Text="Min Speckle"/>
-                        <TextBox Name="MinSpeckleInput" Text="12" HorizontalContentAlignment="Center"
-                                 ToolTip.Tip="Min Speckle (px): Ignore isolated dots smaller than this. Higher = faster &amp; cleaner; lower = keeps tiny detail."/>
+                        <TextBox Name="MinSpeckleInput" Text="1" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Min Speckle (px, classic default 1): Ignore dots smaller than this. 1 keeps full detail; higher skips tiny dots."/>
                       </StackPanel>
                       <StackPanel Grid.Column="2" Spacing="3">
                         <TextBlock Classes="Muted" Text="Zig-Zag Step"/>
@@ -539,14 +539,14 @@
                     </StackPanel>
                     <StackPanel Spacing="3">
                       <TextBlock Classes="Muted" Text="Draw Algorithm"/>
-                      <ComboBox Name="AlgorithmCombo" SelectedIndex="0" FontSize="12"
+                      <ComboBox Name="AlgorithmCombo" SelectedIndex="1" FontSize="12"
                                 Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch"
-                                ToolTip.Tip="Draw Algorithm: Fast Fill (Zig-Zag) fills solid shapes fastest; DFS traces connected paths; Edge Outline draws borders.">
+                                ToolTip.Tip="Draw Algorithm: DFS Connected (classic default) traces smooth full-detail lines; Fast Fill uses Zig-Zag; Edge Outline traces borders.">
                         <ComboBoxItem Content="Fast Fill (Zig-Zag)"/>
                         <ComboBoxItem Content="DFS Connected"/>
                         <ComboBoxItem Content="Edge Outline"/>
                       </ComboBox>
-                      <TextBlock Classes="SubHint" Text="Zig-Zag fills fastest; Outline traces edges only"/>
+                      <TextBlock Classes="SubHint" Text="DFS traces full-detail lines (classic default)"/>
                     </StackPanel>
                     <Grid ColumnDefinitions="*,8,*">
                       <StackPanel Grid.Column="0" Spacing="2">
@@ -559,19 +559,19 @@
                       <StackPanel Grid.Column="2" Spacing="2">
                         <TextBlock Classes="Muted" Text="Click Delay (ms)"/>
                         <TextBox Name="ClickDelayInput" Text="600" HorizontalContentAlignment="Center"
-                                 ToolTip.Tip="Click Delay (ms): Cooldown between strokes. Keep at 550-600 ms for Roblox Free Draw to prevent speed warnings."/>
-                        <TextBlock Classes="Muted" FontSize="10.5" Text="Line cooldown (anti-spam)"/>
+                                 ToolTip.Tip="Click Delay (ms): Pause between strokes (Free Draw Bypass enforces classic 1000 ms/stroke when checked; lower when unchecked)."/>
+                        <TextBlock Classes="Muted" FontSize="10.5" Text="Line cooldown (1s w/ Bypass)"/>
                       </StackPanel>
                     </Grid>
                     <StackPanel Spacing="3">
                       <TextBlock Classes="Muted" Text="Speed Presets"/>
                       <Grid ColumnDefinitions="*,5,*,5,*">
-                        <Button Name="PresetFreeDrawSafeBtn" Grid.Column="0"
-                                Classes="PresetBtn PresetActive" Content="Free Draw Safe"
-                                ToolTip.Tip="Free Draw Safe: 10000 ticks (1.00 ms/step), 600 ms Click Delay, Bypass ON. Best anti-spam stability."/>
-                        <Button Name="PresetFreeDrawFastBtn" Grid.Column="2"
-                                Classes="PresetBtn" Content="Free Draw Fast"
-                                ToolTip.Tip="Free Draw Fast: 7500 ticks (0.75 ms/step), 550 ms Click Delay, Bypass ON. Faster while staying safe."/>
+                        <Button Name="PresetFreeDrawClassicBtn" Grid.Column="0"
+                                Classes="PresetBtn PresetActive" Content="Free Draw Classic"
+                                ToolTip.Tip="Free Draw Classic: 10000 ticks (1.00 ms/step), 600 ms Click Delay, Bypass ON (classic 1000 ms/stroke safe)."/>
+                        <Button Name="PresetFreeDraw7500Btn" Grid.Column="2"
+                                Classes="PresetBtn" Content="Free Draw 7500"
+                                ToolTip.Tip="Free Draw 7500: 7500 ticks (0.75 ms/step), 600 ms Click Delay, Bypass ON (classic 1000 ms/stroke safe)."/>
                         <Button Name="PresetTurboPaintBtn" Grid.Column="4"
                                 Classes="PresetBtn" Content="Turbo / Paint"
                                 ToolTip.Tip="Turbo / Paint: 2500 ticks (0.25 ms/step), 50 ms Click Delay, Bypass OFF. Max speed for MS Paint &amp; Gartic Phone."/>
@@ -579,7 +579,7 @@
                     </StackPanel>
                     <CheckBox Name="FreeDrawBypassCheck" IsChecked="True" FontSize="12"
                               Content="Free Draw Rate-Limit Bypass"
-                              ToolTip.Tip="Enforce safe stroke pacing and max stroke length so Roblox Free Draw never spams 'making lines too fast' warnings."/>
+                              ToolTip.Tip="Enforce classic 1000 ms (1s) per-stroke cooldown and max stroke length so Roblox Free Draw never spams speed warnings."/>
                   </StackPanel>
                 </Border>
 
