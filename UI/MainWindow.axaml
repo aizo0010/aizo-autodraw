@@ -102,12 +102,35 @@
       <Setter Property="BorderBrush" Value="#3B82F6" />
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
+    <Style Selector="TextBlock.SubHint">
+      <Setter Property="Foreground" Value="#71717A" />
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard">
+      <Setter Property="Background" Value="#101014" />
+      <Setter Property="BorderBrush" Value="#23232B" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="8,4" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard.HoverActive">
+      <Setter Property="Background" Value="#131620" />
+      <Setter Property="BorderBrush" Value="#2E4A7D" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard TextBlock.HoverHelpText">
+      <Setter Property="Foreground" Value="#A1A1AA" />
+    </Style>
+    <Style Selector="Border.HoverHelpCard.HoverActive TextBlock.HoverHelpText">
+      <Setter Property="Foreground" Value="#E4E4E7" />
+    </Style>
   </Window.Styles>
 
   <Grid RowDefinitions="40,*">
     <!-- Draggable Modern Pitch-Dark Title Bar -->
     <Border Name="TitleBar" Grid.Row="0" Background="#0E0E11" BorderBrush="#222227"
-            BorderThickness="0,0,0,1" Padding="12,0,8,0" Cursor="SizeAll">
+            BorderThickness="0,0,0,1" Padding="12,0,8,0" Cursor="SizeAll"
+            ToolTip.Tip="Drag anywhere on this title bar to move the AutoDraw window.">
       <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
           <Ellipse Width="9" Height="9" Fill="#3B82F6"/>
@@ -115,36 +138,41 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.5" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
           <Button Name="MinimizeButton" Classes="TitleBarBtn" Width="30" Height="28" Padding="0"
                   FontSize="13" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
-                  ToolTip.Tip="Minimize">—</Button>
+                  ToolTip.Tip="Minimize AutoDraw to the taskbar.">—</Button>
           <Button Name="CloseButton" Classes="CloseBtn" Width="30" Height="28" Padding="0"
                   FontSize="13" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
-                  ToolTip.Tip="Close">✕</Button>
+                  ToolTip.Tip="Close AutoDraw and stop any active drawing.">✕</Button>
         </StackPanel>
       </Grid>
     </Border>
 
     <!-- Main Content -->
-    <Grid Grid.Row="1" Margin="12" RowDefinitions="*,10,40" ColumnDefinitions="*,12,360">
+    <Grid Grid.Row="1" Margin="12" RowDefinitions="*,8,42,8,40" ColumnDefinitions="*,12,360">
       <!-- Left Workspace -->
-      <Grid Grid.Column="0" Grid.RowSpan="3" RowDefinitions="*,10,Auto">
+      <Grid Grid.Column="0" Grid.RowSpan="5" RowDefinitions="*,10,Auto">
         <!-- Image Preview Card -->
         <Border Grid.Row="0" Background="#050507" BorderBrush="#222227" BorderThickness="1"
-                CornerRadius="10" ClipToBounds="True">
+                CornerRadius="10" ClipToBounds="True"
+                ToolTip.Tip="Image preview area. Right-click to Open, Paste (Ctrl+V), Save Processed PNG, or Clear Image.">
           <Panel Background="Transparent">
             <Panel.ContextMenu>
               <ContextMenu>
-                <MenuItem Name="MenuOpenImage" Header="Open Image..."/>
-                <MenuItem Name="MenuPasteImage" Header="Paste Image (Ctrl+V)"/>
-                <MenuItem Name="MenuSaveImage" Header="Save Processed PNG..."/>
+                <MenuItem Name="MenuOpenImage" Header="Open Image..."
+                          ToolTip.Tip="Open a PNG, JPG, or BMP image from your computer."/>
+                <MenuItem Name="MenuPasteImage" Header="Paste Image (Ctrl+V)"
+                          ToolTip.Tip="Paste an image directly from your clipboard (Ctrl+V)."/>
+                <MenuItem Name="MenuSaveImage" Header="Save Processed PNG..."
+                          ToolTip.Tip="Save the current processed preview as a PNG file."/>
                 <Separator/>
-                <MenuItem Name="MenuClearImage" Header="Clear Image"/>
+                <MenuItem Name="MenuClearImage" Header="Clear Image"
+                          ToolTip.Tip="Clear the current image and reset all processed layers."/>
               </ContextMenu>
             </Panel.ContextMenu>
 
@@ -165,19 +193,24 @@
                 CornerRadius="10" Padding="12,8">
           <StackPanel Spacing="6">
             <Slider Name="SizeSlider" Minimum="10" Maximum="200" Value="100"
-                    TickFrequency="1" IsSnapToTickEnabled="True" Padding="2,0"/>
+                    TickFrequency="1" IsSnapToTickEnabled="True" Padding="2,0"
+                    ToolTip.Tip="Scale image size (10%-200%). Smaller draws faster with fewer strokes; larger keeps more detail."/>
             <Grid ColumnDefinitions="Auto,6,*,10,Auto,6,74,10,Auto,6,*,10,Auto">
               <TextBlock Grid.Column="0" Text="W" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
-              <TextBox Grid.Column="2" Name="WidthInput" Text="300" HorizontalContentAlignment="Center"/>
+              <TextBox Grid.Column="2" Name="WidthInput" Text="300" HorizontalContentAlignment="Center"
+                       ToolTip.Tip="Drawing width in pixels (8-2048). Press Enter to apply."/>
 
               <TextBlock Grid.Column="4" Text="Scale" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
-              <TextBox Grid.Column="6" Name="ScaleInput" Text="100%" HorizontalContentAlignment="Center"/>
+              <TextBox Grid.Column="6" Name="ScaleInput" Text="100%" HorizontalContentAlignment="Center"
+                       ToolTip.Tip="Drawing scale percentage (5%-400%). Press Enter to resize."/>
 
               <TextBlock Grid.Column="8" Text="H" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
-              <TextBox Grid.Column="10" Name="HeightInput" Text="300" HorizontalContentAlignment="Center"/>
+              <TextBox Grid.Column="10" Name="HeightInput" Text="300" HorizontalContentAlignment="Center"
+                       ToolTip.Tip="Drawing height in pixels (8-2048). Press Enter to apply."/>
 
               <CheckBox Grid.Column="12" Name="LockAspectCheck" IsChecked="True" Content="Lock"
-                        FontSize="11.5" VerticalAlignment="Center"/>
+                        FontSize="11.5" VerticalAlignment="Center"
+                        ToolTip.Tip="Lock original aspect ratio when changing W or H so the image never stretches."/>
             </Grid>
           </StackPanel>
         </Border>
@@ -186,9 +219,10 @@
       <!-- Right Sidebar Card -->
       <Border Grid.Row="0" Grid.Column="2" Background="#111114" BorderBrush="#222227"
               BorderThickness="1" CornerRadius="10" Padding="6">
-        <TabControl Padding="0" SelectedIndex="0">
+        <TabControl Name="MainTabControl" Padding="0" SelectedIndex="0">
           <!-- AutoColor Tab -->
-          <TabItem Header="AutoColor">
+          <TabItem Header="AutoColor"
+                   ToolTip.Tip="AutoColor tab: Pick drawing mode, choose Palette Swatches or K-Means Hex colors, and tune image cleanup.">
             <ScrollViewer Padding="4,8">
               <StackPanel Spacing="8">
                 <!-- Drawing Mode Card (Bot / Humanize) -->
@@ -198,9 +232,11 @@
                     <Border Classes="SegmentedTrack">
                       <Grid ColumnDefinitions="*,4,*">
                         <Button Name="AutoColorBotModeBtn" Grid.Column="0"
-                                Classes="ModeSegment ModeActive" Content="Bot"/>
+                                Classes="ModeSegment ModeActive" Content="Bot"
+                                ToolTip.Tip="Bot Mode: Fast, exact straight strokes for maximum drawing speed."/>
                         <Button Name="AutoColorHumanizeModeBtn" Grid.Column="2"
-                                Classes="ModeSegment" Content="Humanize"/>
+                                Classes="ModeSegment" Content="Humanize"
+                                ToolTip.Tip="Humanize Mode: Smooth curved travel arcs, subtle hand wobble, and natural human pacing (still fast)."/>
                       </Grid>
                     </Border>
                     <TextBlock Name="AutoColorModeHintText" Classes="Muted"
@@ -215,7 +251,8 @@
                         </Border>
                       </Grid>
                       <Slider Name="AutoColorHumanizeSlider" Minimum="10" Maximum="100" Value="50"
-                              TickFrequency="1" IsSnapToTickEnabled="True"/>
+                              TickFrequency="1" IsSnapToTickEnabled="True"
+                              ToolTip.Tip="Humanize Strength (10%-100%): Lower = subtle curves &amp; tight accuracy; higher = looser organic hand movement."/>
                     </StackPanel>
                   </StackPanel>
                 </Border>
@@ -224,14 +261,17 @@
                 <Border Classes="Card">
                   <StackPanel Spacing="6">
                     <CheckBox Name="AutoColorEnableCheck" IsChecked="True" FontWeight="SemiBold"
-                              FontSize="12.5" Content="Enable Auto-Color"/>
+                              FontSize="12.5" Content="Enable Auto-Color"
+                              ToolTip.Tip="Enable multi-color drawing. Uncheck to draw in single-color Black &amp; White mode instead."/>
                     <StackPanel Spacing="3">
                       <TextBlock Classes="Muted" Text="Color Mode"/>
                       <ComboBox Name="AutoColorModeCombo" SelectedIndex="1" FontSize="12"
-                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch">
+                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch"
+                                ToolTip.Tip="How AutoDraw switches colors: click on-screen Palette Swatches, or type Hex codes with K-Means Quantize.">
                         <ComboBoxItem Content="Palette Swatches (Click Colors)"/>
                         <ComboBoxItem Content="K-Means Quantize (Hex / Actions)"/>
                       </ComboBox>
+                      <TextBlock Classes="SubHint" Text="Pick screen buttons or auto-type Hex codes"/>
                     </StackPanel>
                   </StackPanel>
                 </Border>
@@ -241,19 +281,23 @@
                   <StackPanel Spacing="6">
                     <Button Name="PickSwatchesButton" Classes="SecondaryAction"
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                            Padding="6,7" FontSize="12" Content="Pick Swatches from Screen"/>
+                            Padding="6,7" FontSize="12" Content="Pick Swatches from Screen"
+                            ToolTip.Tip="Click this, then left-click each color button in your game to capture it. Right-click anywhere to finish."/>
                     <Grid ColumnDefinitions="*,6,*,6,*">
                       <Button Name="SavePaletteButton" Grid.Column="0" HorizontalAlignment="Stretch"
-                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Save"/>
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Save"
+                              ToolTip.Tip="Save captured color swatches and coordinates to a JSON file for reuse."/>
                       <Button Name="LoadPaletteButton" Grid.Column="2" HorizontalAlignment="Stretch"
-                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Load"/>
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Load"
+                              ToolTip.Tip="Load a previously saved JSON palette of swatches and coordinates."/>
                       <Button Name="ClearPaletteButton" Grid.Column="4" HorizontalAlignment="Stretch"
-                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Clear"/>
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Clear"
+                              ToolTip.Tip="Clear all captured palette swatches from this list."/>
                     </Grid>
                     <Border Background="#0B0B0E" BorderBrush="#232329" BorderThickness="1"
                             CornerRadius="6" Padding="6" MaxHeight="110">
                       <ScrollViewer>
-                        <ItemsControl ItemsSource="{Binding PaletteSwatches}">
+                        <ItemsControl Name="PaletteSwatchesItemsControl" ItemsSource="{Binding PaletteSwatches}">
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                               <StackPanel Spacing="4"/>
@@ -271,6 +315,7 @@
                                            Margin="6,0" Foreground="#94A3B8" Text="{Binding CoordsText}"/>
                                 <Button Grid.Column="4" Classes="TitleBarBtn" Content="×"
                                         Padding="4,0" FontSize="12" MinHeight="20" MinWidth="22"
+                                        ToolTip.Tip="Remove this color swatch from your palette."
                                         Command="{Binding $parent[ui:MainWindow].RemoveSwatch}"
                                         CommandParameter="{Binding}"/>
                               </Grid>
@@ -294,14 +339,19 @@
                       </Border>
                     </Grid>
                     <Slider Name="QuantizeSlider" Minimum="2" Maximum="64" Value="12"
-                            TickFrequency="1" IsSnapToTickEnabled="True"/>
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ToolTip.Tip="Quantization Colors (2-64): Number of colors to use. Fewer = faster drawing; more = richer color accuracy."/>
+                    <TextBlock Classes="SubHint" Text="Fewer colors draw faster; more keep detail"/>
                     <CheckBox Name="IncludeHashCheck" IsChecked="False" FontSize="12"
-                              Content="Include '#' prefix in Hex"/>
+                              Content="Include '#' prefix in Hex"
+                              ToolTip.Tip="Add '#' before typed Hex codes (e.g. #FF5500). Turn ON only if your game's Hex box expects '#'."/>
                     <Button Name="PickHexBoxButton" Classes="SecondaryAction"
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                            Padding="6,7" FontSize="12" Content="Quick Pick Hex Input Box"/>
+                            Padding="6,7" FontSize="12" Content="Quick Pick Hex Input Box"
+                            ToolTip.Tip="Auto-build the Hex color macro: click this, then left-click your game's Hex text box (right-click cancels)."/>
                     <CheckBox Name="PauseBetweenLayersCheck" IsChecked="False" FontSize="12"
-                              Content="Pause between colors (manual)"/>
+                              Content="Pause between colors (manual)"
+                              ToolTip.Tip="Pause automatically between colors so you can switch colors by hand, then press \ to continue."/>
                   </StackPanel>
                 </Border>
 
@@ -310,33 +360,42 @@
                   <StackPanel Spacing="6">
                     <TextBlock Text="Optimization &amp; Speed" FontWeight="SemiBold" FontSize="12.5"/>
                     <CheckBox Name="SkipWhiteCheck" IsChecked="True" FontSize="12"
-                              Content="Skip white / background"/>
+                              Content="Skip white / background"
+                              ToolTip.Tip="Skip white and near-white background pixels so AutoDraw doesn't waste time painting blank canvas."/>
                     <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Grid.Column="0" Classes="Muted" Text="White Skip Threshold" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="1" Name="WhiteThresholdLabel" Text="225" FontSize="11.5"
                                  FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
                     </Grid>
                     <Slider Name="WhiteThresholdSlider" Minimum="180" Maximum="255" Value="225"
-                            TickFrequency="1" IsSnapToTickEnabled="True"/>
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ToolTip.Tip="White Skip Threshold (180-255): Brightness cutoff for skipping blank canvas. Lower skips off-white; higher only pure white."/>
+                    <TextBlock Classes="SubHint" Text="Lower skips off-white paper; higher pure white"/>
                     <CheckBox Name="SmoothColorsCheck" IsChecked="True" FontSize="12"
-                              Content="Smooth / denoise speckles"/>
+                              Content="Smooth / denoise speckles"
+                              ToolTip.Tip="Clean up tiny stray pixel specks before building layers for cleaner fills and fewer strokes."/>
                     <CheckBox Name="DitherCheck" IsChecked="False" FontSize="12"
-                              Content="Floyd-Steinberg dithering"/>
+                              Content="Floyd-Steinberg dithering"
+                              ToolTip.Tip="Blend color gradients with dot patterns. Smoother gradients, but creates many more strokes."/>
                     <CheckBox Name="DarkestLastCheck" IsChecked="True" FontSize="12"
-                              Content="Draw darkest last (outlines on top)"/>
+                              Content="Draw darkest last (outlines on top)"
+                              ToolTip.Tip="Paint lighter fills first and dark lines last so black outlines stay sharp on top."/>
 
                     <Grid ColumnDefinitions="*,6,*,6,*" Margin="0,2,0,0">
                       <StackPanel Grid.Column="0" Spacing="3">
                         <TextBlock Classes="Muted" Text="Min Speckle"/>
-                        <TextBox Name="MinSpeckleInput" Text="12" HorizontalContentAlignment="Center"/>
+                        <TextBox Name="MinSpeckleInput" Text="12" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Min Speckle (px): Ignore isolated dots smaller than this. Higher = faster &amp; cleaner; lower = keeps tiny detail."/>
                       </StackPanel>
                       <StackPanel Grid.Column="2" Spacing="3">
                         <TextBlock Classes="Muted" Text="Zig-Zag Step"/>
-                        <TextBox Name="ScanlineStepInput" Text="2" HorizontalContentAlignment="Center"/>
+                        <TextBox Name="ScanlineStepInput" Text="2" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Zig-Zag Step (1-6 px): Row spacing for solid fills. Lower (1) = denser fill; higher (3-4) = much faster."/>
                       </StackPanel>
                       <StackPanel Grid.Column="4" Spacing="3">
                         <TextBlock Classes="Muted" Text="Switch (ms)"/>
-                        <TextBox Name="SwitchDelayInput" Text="250" HorizontalContentAlignment="Center"/>
+                        <TextBox Name="SwitchDelayInput" Text="250" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Color Switch Delay (ms): Wait after picking a new color. Increase if your game switches colors slowly."/>
                       </StackPanel>
                     </Grid>
                   </StackPanel>
@@ -354,19 +413,23 @@
           </TabItem>
 
           <!-- Layers Tab -->
-          <TabItem Header="Layers">
+          <TabItem Header="Layers"
+                   ToolTip.Tip="Layers tab: Inspect every generated color layer, toggle layers on/off, or preview one color at a time.">
             <Grid Margin="4,8" RowDefinitions="Auto,8,*">
               <Grid Grid.Row="0" ColumnDefinitions="*,6,*,6,*">
                 <Button Name="SelectAllLayersBtn" Grid.Column="0" HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="All"/>
+                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="All"
+                        ToolTip.Tip="Enable every color layer so all colors get drawn."/>
                 <Button Name="DeselectAllLayersBtn" Grid.Column="2" HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="None"/>
+                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="None"
+                        ToolTip.Tip="Uncheck every color layer so you can pick only specific colors to draw."/>
                 <Button Name="FullPreviewBtn" Classes="SecondaryAction" Grid.Column="4"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                        Padding="4,6" FontSize="11.5" Content="Full Preview"/>
+                        Padding="4,6" FontSize="11.5" Content="Full Preview"
+                        ToolTip.Tip="Show the complete multi-color processed preview again."/>
               </Grid>
               <ScrollViewer Grid.Row="2">
-                <ItemsControl ItemsSource="{Binding ColorLayers}">
+                <ItemsControl Name="ColorLayersItemsControl" ItemsSource="{Binding ColorLayers}">
                   <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                       <StackPanel Spacing="5"/>
@@ -377,7 +440,8 @@
                       <Border Background="#141418" BorderBrush="#242429" BorderThickness="1"
                               CornerRadius="7" Padding="8,5">
                         <Grid ColumnDefinitions="Auto,6,18,8,*,Auto" VerticalAlignment="Center">
-                          <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" MinWidth="0" Padding="0"/>
+                          <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" MinWidth="0" Padding="0"
+                                    ToolTip.Tip="Include or skip this color layer when drawing."/>
                           <Border Grid.Column="2" Width="16" Height="16" CornerRadius="4"
                                   BorderBrush="#55FFFFFF" BorderThickness="1"
                                   Background="{Binding SwatchBrush}"/>
@@ -385,6 +449,7 @@
                                      TextTrimming="CharacterEllipsis" Text="{Binding DisplayText}"/>
                           <Button Grid.Column="5" Content="View" Padding="8,3" FontSize="11"
                                   MinHeight="22" CornerRadius="5"
+                                  ToolTip.Tip="Preview only this single color layer on the canvas."
                                   Command="{Binding $parent[ui:MainWindow].PreviewLayer}"
                                   CommandParameter="{Binding}"/>
                         </Grid>
@@ -397,10 +462,11 @@
           </TabItem>
 
           <!-- Actions Tab -->
-          <TabItem Header="Actions">
+          <TabItem Header="Actions"
+                   ToolTip.Tip="Actions tab: View or clear the recorded mouse and keyboard steps used to enter Hex colors in your game.">
             <Grid Margin="4,8" RowDefinitions="*,8,Auto">
               <ScrollViewer Grid.Row="0">
-                <ItemsControl ItemsSource="{Binding MacroActions}">
+                <ItemsControl Name="MacroActionsItemsControl" ItemsSource="{Binding MacroActions}">
                   <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                       <StackPanel Spacing="4"/>
@@ -415,6 +481,7 @@
                                      TextTrimming="CharacterEllipsis" Text="{Binding DisplayText}"/>
                           <Button Grid.Column="1" Classes="TitleBarBtn" Content="×"
                                   Padding="6,0" FontSize="12" MinHeight="22" MinWidth="24"
+                                  ToolTip.Tip="Delete this color-switching macro step."
                                   Command="{Binding $parent[ui:MainWindow].RemoveMacroAction}"
                                   CommandParameter="{Binding}"/>
                         </Grid>
@@ -426,7 +493,8 @@
               <StackPanel Grid.Row="2" Spacing="6">
                 <Button Name="ClearActionsBtn" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Center" Padding="6,7" FontSize="11.5"
-                        Content="Clear All Actions"/>
+                        Content="Clear All Actions"
+                        ToolTip.Tip="Remove all recorded Hex color-switching macro actions."/>
                 <TextBlock Classes="Muted" TextWrapping="Wrap"
                            Text="Tip: Use 'Quick Pick Hex Input Box' in AutoColor to auto-generate the Hex macro."/>
               </StackPanel>
@@ -434,7 +502,8 @@
           </TabItem>
 
           <!-- General Tab -->
-          <TabItem Header="General">
+          <TabItem Header="General"
+                   ToolTip.Tip="General tab: Configure Bot/Humanize mode, draw algorithm, tick speed, Click Delay, presets, and B&amp;W mode.">
             <ScrollViewer Padding="4,8">
               <StackPanel Spacing="8">
                 <Border Classes="Card" Padding="10,8">
@@ -445,9 +514,11 @@
                       <Border Classes="SegmentedTrack">
                         <Grid ColumnDefinitions="*,4,*">
                           <Button Name="GeneralBotModeBtn" Grid.Column="0"
-                                  Classes="ModeSegment ModeActive" Content="Bot"/>
+                                  Classes="ModeSegment ModeActive" Content="Bot"
+                                  ToolTip.Tip="Bot Mode: Fast, exact straight strokes for maximum drawing speed."/>
                           <Button Name="GeneralHumanizeModeBtn" Grid.Column="2"
-                                  Classes="ModeSegment" Content="Humanize"/>
+                                  Classes="ModeSegment" Content="Humanize"
+                                  ToolTip.Tip="Humanize Mode: Smooth curved travel arcs, subtle hand wobble, and natural human pacing (still fast)."/>
                         </Grid>
                       </Border>
                       <TextBlock Name="GeneralModeHintText" Classes="Muted"
@@ -462,30 +533,33 @@
                           </Border>
                         </Grid>
                         <Slider Name="GeneralHumanizeSlider" Minimum="10" Maximum="100" Value="50"
-                                TickFrequency="1" IsSnapToTickEnabled="True"/>
+                                TickFrequency="1" IsSnapToTickEnabled="True"
+                                ToolTip.Tip="Humanize Strength (10%-100%): Lower = subtle curves &amp; tight accuracy; higher = looser organic hand movement."/>
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Spacing="3">
                       <TextBlock Classes="Muted" Text="Draw Algorithm"/>
                       <ComboBox Name="AlgorithmCombo" SelectedIndex="0" FontSize="12"
-                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch">
+                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch"
+                                ToolTip.Tip="Draw Algorithm: Fast Fill (Zig-Zag) fills solid shapes fastest; DFS traces connected paths; Edge Outline draws borders.">
                         <ComboBoxItem Content="Fast Fill (Zig-Zag)"/>
                         <ComboBoxItem Content="DFS Connected"/>
                         <ComboBoxItem Content="Edge Outline"/>
                       </ComboBox>
+                      <TextBlock Classes="SubHint" Text="Zig-Zag fills fastest; Outline traces edges only"/>
                     </StackPanel>
                     <Grid ColumnDefinitions="*,8,*">
                       <StackPanel Grid.Column="0" Spacing="2">
                         <TextBlock Classes="Muted" Text="Interval (ticks)"/>
                         <TextBox Name="IntervalTicksInput" Text="10000" HorizontalContentAlignment="Center"
-                                 ToolTip.Tip="Ticks per cursor step (10000 ticks = 1.00 ms/step; 7500 = 0.75 ms/step)"/>
+                                 ToolTip.Tip="Interval (ticks): Delay per pixel step (10000 = 1.00 ms). Lower = faster (7500); higher = slower/smoother (15000)."/>
                         <TextBlock Name="IntervalMsHintText" Classes="Muted" FontSize="10.5"
                                    Foreground="#93C5FD" Text="1.00 ms/step"/>
                       </StackPanel>
                       <StackPanel Grid.Column="2" Spacing="2">
                         <TextBlock Classes="Muted" Text="Click Delay (ms)"/>
                         <TextBox Name="ClickDelayInput" Text="600" HorizontalContentAlignment="Center"
-                                 ToolTip.Tip="Line cooldown in ms (600 ms prevents Roblox Free Draw rate-limit warnings)"/>
+                                 ToolTip.Tip="Click Delay (ms): Cooldown between strokes. Keep at 550-600 ms for Roblox Free Draw to prevent speed warnings."/>
                         <TextBlock Classes="Muted" FontSize="10.5" Text="Line cooldown (anti-spam)"/>
                       </StackPanel>
                     </Grid>
@@ -494,32 +568,37 @@
                       <Grid ColumnDefinitions="*,5,*,5,*">
                         <Button Name="PresetFreeDrawSafeBtn" Grid.Column="0"
                                 Classes="PresetBtn PresetActive" Content="Free Draw Safe"
-                                ToolTip.Tip="10000 ticks / 600 ms · Free Draw Bypass ON"/>
+                                ToolTip.Tip="Free Draw Safe: 10000 ticks (1.00 ms/step), 600 ms Click Delay, Bypass ON. Best anti-spam stability."/>
                         <Button Name="PresetFreeDrawFastBtn" Grid.Column="2"
                                 Classes="PresetBtn" Content="Free Draw Fast"
-                                ToolTip.Tip="7500 ticks / 550 ms · Free Draw Bypass ON"/>
+                                ToolTip.Tip="Free Draw Fast: 7500 ticks (0.75 ms/step), 550 ms Click Delay, Bypass ON. Faster while staying safe."/>
                         <Button Name="PresetTurboPaintBtn" Grid.Column="4"
                                 Classes="PresetBtn" Content="Turbo / Paint"
-                                ToolTip.Tip="2500 ticks / 50 ms · Free Draw Bypass OFF"/>
+                                ToolTip.Tip="Turbo / Paint: 2500 ticks (0.25 ms/step), 50 ms Click Delay, Bypass OFF. Max speed for MS Paint &amp; Gartic Phone."/>
                       </Grid>
                     </StackPanel>
                     <CheckBox Name="FreeDrawBypassCheck" IsChecked="True" FontSize="12"
-                              Content="Free Draw Rate-Limit Bypass"/>
+                              Content="Free Draw Rate-Limit Bypass"
+                              ToolTip.Tip="Enforce safe stroke pacing and max stroke length so Roblox Free Draw never spams 'making lines too fast' warnings."/>
                   </StackPanel>
                 </Border>
 
                 <Border Classes="Card">
                   <StackPanel Spacing="6">
                     <TextBlock Text="Single-Color B&amp;W Mode" FontWeight="SemiBold" FontSize="12.5"/>
+                    <TextBlock Classes="SubHint" Text="Used when Enable Auto-Color is unchecked"/>
                     <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Grid.Column="0" Classes="Muted" Text="Darkness Threshold" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="1" Name="BwThresholdLabel" Text="127" FontSize="11.5"
                                  FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
                     </Grid>
                     <Slider Name="BwThresholdSlider" Minimum="1" Maximum="254" Value="127"
-                            TickFrequency="1" IsSnapToTickEnabled="True"/>
-                    <CheckBox Name="BwInvertCheck" IsChecked="False" FontSize="12" Content="Invert B&amp;W"/>
-                    <CheckBox Name="BwOutlineCheck" IsChecked="False" FontSize="12" Content="Outline Only"/>
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            ToolTip.Tip="Darkness Threshold (1-254) for B&amp;W: Lower draws only dark ink; higher includes lighter grays."/>
+                    <CheckBox Name="BwInvertCheck" IsChecked="False" FontSize="12" Content="Invert B&amp;W"
+                              ToolTip.Tip="Invert B&amp;W to draw light areas instead of dark areas (great for black canvases)."/>
+                    <CheckBox Name="BwOutlineCheck" IsChecked="False" FontSize="12" Content="Outline Only"
+                              ToolTip.Tip="In B&amp;W mode, trace only outer edges and line art instead of filling solid dark areas."/>
                   </StackPanel>
                 </Border>
 
@@ -538,20 +617,39 @@
         </TabControl>
       </Border>
 
+      <!-- Live Instruction Bar -->
+      <Border Name="HoverHelpCard" Grid.Row="2" Grid.Column="2" Classes="HoverHelpCard">
+        <Grid ColumnDefinitions="Auto,8,*" VerticalAlignment="Center">
+          <Border Grid.Column="0" Width="18" Height="18" CornerRadius="9"
+                  Background="#172554" BorderBrush="#3B82F6" BorderThickness="1"
+                  VerticalAlignment="Center">
+            <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="#93C5FD"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock Name="HoverHelpText" Grid.Column="2" Classes="HoverHelpText"
+                     FontSize="10.5" LineHeight="14" TextWrapping="Wrap" MaxLines="2"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                     Text="Hover any button, slider, or setting to see what it does. Hotkeys: Left Shift = Start | \ = Pause | Left Alt = Stop"/>
+        </Grid>
+      </Border>
+
       <!-- Bottom Action Bar -->
-      <Grid Grid.Row="2" Grid.Column="2" ColumnDefinitions="70,8,*,8,*">
+      <Grid Grid.Row="4" Grid.Column="2" ColumnDefinitions="70,8,*,8,*">
         <Button Name="OpenButton" Classes="SecondaryAction" Grid.Column="0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                FontSize="12.5" Content="Open"/>
+                FontSize="12.5" Content="Open"
+                ToolTip.Tip="Open an image file from disk (or press Ctrl+V anytime to paste from clipboard)."/>
         <Button Name="ProcessButton" Classes="SecondaryAction" Grid.Column="2"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                FontSize="13" Content="Process Image"/>
+                FontSize="13" Content="Process Image"
+                ToolTip.Tip="Convert the loaded image into color layers (or B&amp;W) and preview stroke counts before drawing."/>
         <Button Name="BeginButton" Classes="PrimaryAction" Grid.Column="4"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                FontSize="13" Content="Begin Drawing"/>
+                FontSize="13" Content="Begin Drawing"
+                ToolTip.Tip="Launch alignment overlay: drag over your canvas, then press Left Shift to draw (Left Alt cancels)."/>
       </Grid>
     </Grid>
   </Grid>

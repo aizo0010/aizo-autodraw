@@ -10,7 +10,7 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 
 ## Features
 
-- **Modern Obsidian Dark UI** — Draggable custom header, rounded workspace cards, cobalt-blue accents, and live quantized image preview.
+- **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
 - **Two Drawing Modes: Bot & Humanize**
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
   - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.

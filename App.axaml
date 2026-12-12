@@ -8,6 +8,9 @@
     <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#27272B" />
     <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#141417" />
     <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#27272B" />
+    <SolidColorBrush x:Key="ToolTipBackground" Color="#16161C" />
+    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#2E2E3A" />
+    <SolidColorBrush x:Key="ToolTipForeground" Color="#F4F4F5" />
   </Application.Resources>
 
   <Application.Styles>
@@ -158,6 +161,27 @@
 
     <Style Selector="CheckBox">
       <Setter Property="FontFamily" Value="Inter, Segoe UI, sans-serif" />
+    </Style>
+
+    <Style Selector=":is(Control)">
+      <Setter Property="ToolTip.ShowDelay" Value="200" />
+    </Style>
+
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="#16161C" />
+      <Setter Property="BorderBrush" Value="#2E2E3A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+      <Setter Property="FontFamily" Value="Inter, Segoe UI, sans-serif" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="MaxWidth" Value="280" />
+    </Style>
+    <Style Selector="ToolTip TextBlock">
+      <Setter Property="Foreground" Value="#F4F4F5" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="LineHeight" Value="16" />
     </Style>
   </Application.Styles>
 </Application>

@@ -11,9 +11,11 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using AizoAutoDraw.Core;
 using SharpHook;
 using SkiaSharp;
@@ -54,6 +56,12 @@ public partial class MainWindow : Window
     private bool _isDraggingWindow;
     private PixelPoint _dragStartWindowPos;
     private (int X, int Y) _dragStartCursor;
+    private static readonly string DefaultHoverHelpText =
+        "Hover any button, slider, or setting to see what it does. Hotkeys: Left Shift = Start | \\ = Pause | Left Alt = Stop";
+
+    private readonly HashSet<Control> _hoverHelpWired = new();
+    private readonly List<Control> _hoveredTooltipControls = new();
+
     private DrawMode _drawMode = DrawMode.Bot;
     private int _humanizeStrengthPct = 50;
     private bool _syncingDrawModeControls;
@@ -203,6 +211,20 @@ public partial class MainWindow : Window
         UpdateIntervalMsHint();
         UpdatePresetSelection();
         UpdateModeVisibility();
+
+        // Live Instruction Bar: wire hover tips across static, tabbed, and dynamic controls
+        Opened += (_, _) => RegisterHoverHelpTree(this);
+        PointerExited += (_, _) => ClearHoverHelp();
+        MainTabControl.SelectionChanged += (_, _) =>
+            Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(this), DispatcherPriority.Loaded);
+        PaletteSwatchesItemsControl.ContainerPrepared += (_, e) =>
+            Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(e.Container), DispatcherPriority.Loaded);
+        ColorLayersItemsControl.ContainerPrepared += (_, e) =>
+            Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(e.Container), DispatcherPriority.Loaded);
+        MacroActionsItemsControl.ContainerPrepared += (_, e) =>
+            Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(e.Container), DispatcherPriority.Loaded);
+        RegisterHoverHelpTree(this);
+
         LoadLastPalette();
         NativeInput.Start();
     }
@@ -221,6 +243,99 @@ public partial class MainWindow : Window
     private void SetStatus(string text)
     {
         StatusBanner.Text = text;
+    }
+
+    private void RegisterHoverHelpTree(Control? root)
+    {
+        if (root is null) return;
+
+        var visited = new HashSet<object>();
+        var queue = new Queue<object>();
+        queue.Enqueue(root);
+        visited.Add(root);
+
+        while (queue.Count > 0)
+        {
+            var node = queue.Dequeue();
+
+            if (node is Control ctrl)
+            {
+                WireHoverHelpControl(ctrl);
+
+                if (ctrl.ContextMenu is Control ctxMenu && visited.Add(ctxMenu))
+                    queue.Enqueue(ctxMenu);
+            }
+
+            if (node is ILogical logical)
+            {
+                foreach (var child in logical.GetLogicalChildren())
+                {
+                    if (child is not null && visited.Add(child))
+                        queue.Enqueue(child);
+                }
+            }
+
+            if (node is Visual visual)
+            {
+                foreach (var child in visual.GetVisualChildren())
+                {
+                    if (child is not null && visited.Add(child))
+                        queue.Enqueue(child);
+                }
+            }
+        }
+    }
+
+    private void WireHoverHelpControl(Control ctrl)
+    {
+        if (!_hoverHelpWired.Add(ctrl)) return;
+        if (ToolTip.GetTip(ctrl) is not string tip || string.IsNullOrWhiteSpace(tip)) return;
+
+        ctrl.PointerEntered += OnTooltipControlPointerEntered;
+        ctrl.PointerExited += OnTooltipControlPointerExited;
+    }
+
+    private void OnTooltipControlPointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Control ctrl) return;
+        if (ToolTip.GetTip(ctrl) is not string tip || string.IsNullOrWhiteSpace(tip)) return;
+
+        _hoveredTooltipControls.Remove(ctrl);
+        _hoveredTooltipControls.Add(ctrl);
+        UpdateHoverHelpDisplay();
+    }
+
+    private void OnTooltipControlPointerExited(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Control ctrl) return;
+        _hoveredTooltipControls.Remove(ctrl);
+        UpdateHoverHelpDisplay();
+    }
+
+    private void ClearHoverHelp()
+    {
+        _hoveredTooltipControls.Clear();
+        UpdateHoverHelpDisplay();
+    }
+
+    private void UpdateHoverHelpDisplay()
+    {
+        if (HoverHelpText is null || HoverHelpCard is null) return;
+
+        for (int i = _hoveredTooltipControls.Count - 1; i >= 0; i--)
+        {
+            var ctrl = _hoveredTooltipControls[i];
+            if (ctrl.IsVisible && ToolTip.GetTip(ctrl) is string tip && !string.IsNullOrWhiteSpace(tip))
+            {
+                HoverHelpText.Text = tip;
+                HoverHelpCard.Classes.Set("HoverActive", true);
+                return;
+            }
+            _hoveredTooltipControls.RemoveAt(i);
+        }
+
+        HoverHelpText.Text = DefaultHoverHelpText;
+        HoverHelpCard.Classes.Set("HoverActive", false);
     }
 
     private static string FormatHumanizeStrength(int pct)
@@ -336,6 +451,7 @@ public partial class MainWindow : Window
         PaletteModePanel.IsVisible = isPalette;
         QuantizeModePanel.IsVisible = !isPalette;
         StopScreenPickers();
+        Dispatcher.UIThread.Post(() => RegisterHoverHelpTree(isPalette ? PaletteModePanel : QuantizeModePanel), DispatcherPriority.Loaded);
     }
 
     private async void OnMainWindowKeyDown(object? sender, KeyEventArgs e)

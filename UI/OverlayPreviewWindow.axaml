@@ -8,7 +8,8 @@
         CanResize="False"
         Topmost="True"
         ShowInTaskbar="False">
-  <Panel Name="DragSurface" Cursor="SizeAll" Background="#14000000">
+  <Panel Name="DragSurface" Cursor="SizeAll" Background="#14000000"
+         ToolTip.Tip="Drag anywhere to position the preview over your canvas. Press Left Shift to start drawing, or Left Alt to cancel.">
     <Image Name="PreviewImg" Stretch="Fill" Opacity="0.72" IsHitTestVisible="False" />
     <Border BorderBrush="#CC3B82F6" BorderThickness="2" IsHitTestVisible="False" />
     <Border Background="#DD09090B" BorderBrush="#2A2A32" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="6"
