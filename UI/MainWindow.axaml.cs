@@ -415,6 +415,11 @@ public partial class MainWindow : Window
         {
             Mode = draw.Mode,
             HumanizeStrengthPct = _humanizeStrengthPct,
+            HumanizeContourFirst = draw.HumanizeContourFirst,
+            HumanizeMinContourLength = draw.HumanizeMinContourLength,
+            HumanizeCannySketch = draw.HumanizeCannySketch,
+            HumanizeJitterScale = draw.HumanizeJitterScale,
+            HumanizeDelayScale = draw.HumanizeDelayScale,
             Algorithm = draw.Algorithm,
             SmartStitchStrokes = draw.SmartStitchStrokes,
             MaxStitchGapPx = draw.MaxStitchGapPx,
@@ -452,6 +457,12 @@ public partial class MainWindow : Window
 
         ApplyHumanizeStrength(cfg.HumanizeStrengthPct);
         ApplyDrawMode(cfg.Mode, announce: false);
+
+        HumanizeContourFirstCheck.IsChecked = cfg.HumanizeContourFirst;
+        HumanizeCannySketchCheck.IsChecked = cfg.HumanizeCannySketch;
+        HumanizeMinLenInput.Text = Math.Clamp(cfg.HumanizeMinContourLength, 1, 20).ToString(CultureInfo.InvariantCulture);
+        HumanizeJitterInput.Text = Math.Clamp(cfg.HumanizeJitterScale, 0.0, 2.0).ToString("0.0", CultureInfo.InvariantCulture);
+        HumanizeDelayInput.Text = Math.Clamp(cfg.HumanizeDelayScale, 0.5, 2.0).ToString("0.0", CultureInfo.InvariantCulture);
 
         AlgorithmCombo.SelectedIndex = Math.Clamp((int)cfg.Algorithm, 0, 2);
         SmartStitchCheck.IsChecked = cfg.SmartStitchStrokes;
@@ -1307,12 +1318,23 @@ public partial class MainWindow : Window
         int switchMs = int.TryParse(SwitchDelayInput.Text, out var sw) ? Math.Clamp(sw, 50, 5000) : 250;
         int stitchGapPx = int.TryParse(StitchGapInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sg)
             ? Math.Clamp(sg, 0, 4) : 2;
+        int minContourLen = int.TryParse(HumanizeMinLenInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var mcl)
+            ? Math.Clamp(mcl, 1, 20) : 4;
+        double jitterScale = double.TryParse(HumanizeJitterInput.Text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var js)
+            ? Math.Clamp(js, 0.0, 2.0) : 1.0;
+        double delayScale = double.TryParse(HumanizeDelayInput.Text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var ds)
+            ? Math.Clamp(ds, 0.5, 2.0) : 1.0;
 
         return new DrawSettings
         {
             Algorithm = (DrawAlgorithm)Math.Clamp(AlgorithmCombo.SelectedIndex, 0, 2),
             Mode = _drawMode,
             HumanizeStrength = Math.Clamp(_humanizeStrengthPct / 100.0, 0.1, 1.0),
+            HumanizeContourFirst = HumanizeContourFirstCheck.IsChecked == true,
+            HumanizeMinContourLength = minContourLen,
+            HumanizeCannySketch = HumanizeCannySketchCheck.IsChecked == true,
+            HumanizeJitterScale = jitterScale,
+            HumanizeDelayScale = delayScale,
             IntervalTicks = intervalTicks,
             ClickDelayMs = clickDelayMs,
             MinChunkPixels = minPx,
@@ -1391,7 +1413,9 @@ public partial class MainWindow : Window
                     drawSettings.HumanizeStrength,
                     null,
                     drawSettings.SmartStitchStrokes,
-                    drawSettings.MaxStitchGapPx);
+                    drawSettings.MaxStitchGapPx,
+                    contourFirst: drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeContourFirst,
+                    minContourLength: drawSettings.Mode == DrawMode.Humanize ? drawSettings.HumanizeMinContourLength : 1);
                 if (drawSettings.FreeDrawBypass)
                     layerStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(layerStrokes);
 
@@ -1428,32 +1452,52 @@ public partial class MainWindow : Window
         }
         else
         {
-            byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
-            _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
-                _resizedBitmap,
-                maxThreshold: thresh,
-                alphaThreshold: 128,
-                invert: BwInvertCheck.IsChecked == true,
-                outlineOnly: BwOutlineCheck.IsChecked == true);
+            List<List<Vector2>> monoStrokes;
+            if (drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch)
+            {
+                var rawContours = StrokeEngine.ExtractAutoCannyContours(
+                    _resizedBitmap,
+                    sigma: 0.33,
+                    minContourLength: drawSettings.HumanizeMinContourLength);
+                monoStrokes = StrokeEngine.HumanizeStrokeOrderAndSegmentation(
+                    rawContours, drawSettings.HumanizeStrength, new Random(42));
+                _monoProcessedBitmap = StrokeEngine.RenderContoursPreview(_resizedBitmap.Width, _resizedBitmap.Height, monoStrokes);
+                UpdateDisplayedBitmap(_monoProcessedBitmap);
+            }
+            else
+            {
+                byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
+                _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
+                    _resizedBitmap,
+                    maxThreshold: thresh,
+                    alphaThreshold: 128,
+                    invert: BwInvertCheck.IsChecked == true,
+                    outlineOnly: BwOutlineCheck.IsChecked == true);
 
-            UpdateDisplayedBitmap(_monoProcessedBitmap);
-            var monoStrokes = StrokeEngine.BuildStrokes(
-                _monoProcessedBitmap,
-                isColorMask: false,
-                drawSettings.Algorithm,
-                Math.Max(1, drawSettings.MinChunkPixels / 2),
-                drawSettings.ScanlineStep,
-                drawSettings.Mode,
-                drawSettings.HumanizeStrength,
-                null,
-                drawSettings.SmartStitchStrokes,
-                drawSettings.MaxStitchGapPx);
+                UpdateDisplayedBitmap(_monoProcessedBitmap);
+                monoStrokes = StrokeEngine.BuildStrokes(
+                    _monoProcessedBitmap,
+                    isColorMask: false,
+                    drawSettings.Algorithm,
+                    Math.Max(1, drawSettings.MinChunkPixels / 2),
+                    drawSettings.ScanlineStep,
+                    drawSettings.Mode,
+                    drawSettings.HumanizeStrength,
+                    null,
+                    drawSettings.SmartStitchStrokes,
+                    drawSettings.MaxStitchGapPx,
+                    contourFirst: drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeContourFirst,
+                    minContourLength: drawSettings.Mode == DrawMode.Humanize ? drawSettings.HumanizeMinContourLength : 1);
+            }
             if (drawSettings.FreeDrawBypass)
                 monoStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(monoStrokes);
 
             string monoEta = StrokeEngine.FormatDuration(
                 StrokeEngine.EstimateDrawDuration(monoStrokes.Select(st => st.Count), drawSettings, 1));
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · B&W]: {monoStrokes.Count:N0} strokes (~{monoEta} est.).");
+            string sketchTag = drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch
+                ? " · Auto-Canny Sketch"
+                : " · B&W";
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}{sketchTag}]: {monoStrokes.Count:N0} strokes (~{monoEta} est.).");
             return true;
         }
     }
@@ -1603,7 +1647,10 @@ public partial class MainWindow : Window
             }
             else
             {
-                var monoBmp = _monoProcessedBitmap!;
+                var monoPreviewBmp = _monoProcessedBitmap!;
+                var monoSourceBmp = drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch && _resizedBitmap is not null
+                    ? _resizedBitmap
+                    : monoPreviewBmp;
 
                 var overlay = new OverlayPreviewWindow
                 {
@@ -1611,8 +1658,8 @@ public partial class MainWindow : Window
                     CancelHotkey = _hotkeys.StopKey
                 };
                 overlay.ShowForAlignment(
-                    monoBmp,
-                    onStart: origin => StartMonoDrawTask(monoBmp, origin, drawSettings),
+                    monoPreviewBmp,
+                    onStart: origin => StartMonoDrawTask(monoSourceBmp, origin, drawSettings),
                     onCancel: RestoreMainWindow);
                 WindowState = WindowState.Minimized;
             }

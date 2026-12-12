@@ -28,6 +28,11 @@ public class DrawSettings
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public DrawMode Mode { get; set; } = DrawMode.Bot;
     public double HumanizeStrength { get; set; } = 0.5;
+    public bool HumanizeContourFirst { get; set; } = true;
+    public int HumanizeMinContourLength { get; set; } = 4;
+    public bool HumanizeCannySketch { get; set; } = false;
+    public double HumanizeJitterScale { get; set; } = 1.0;
+    public double HumanizeDelayScale { get; set; } = 1.0;
     public long IntervalTicks { get; set; } = 10000;
     public int ClickDelayMs { get; set; } = 600;
 
@@ -703,6 +708,400 @@ public static class StrokeEngine
         return result;
     }
 
+    public static unsafe List<List<Vector2>> ExtractAutoCannyContours(
+        SKBitmap source,
+        double sigma = 0.33,
+        int minContourLength = 4)
+    {
+        if (source is null || source.Width < 3 || source.Height < 3)
+            return new List<List<Vector2>>();
+
+        using var working = ColorEngine.EnsureBgra8888(source);
+        int width = working.Width;
+        int height = working.Height;
+        int total = width * height;
+
+        // 1. Grayscale luminance (transparent treated as white paper)
+        byte[] gray = new byte[total];
+        byte* ptr = (byte*)working.GetPixels().ToPointer();
+        for (int i = 0; i < total; i++)
+        {
+            byte b = ptr[i * 4];
+            byte g = ptr[i * 4 + 1];
+            byte r = ptr[i * 4 + 2];
+            byte a = ptr[i * 4 + 3];
+            gray[i] = a < 128 ? (byte)255 : (byte)Math.Clamp((int)Math.Round(0.299 * r + 0.587 * g + 0.114 * b), 0, 255);
+        }
+
+        // 2. Separable 5x5 Gaussian blur ({1, 4, 6, 4, 1} / 16) matching AutoDoodle
+        float[] tmp = new float[total];
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                int xm2 = Math.Max(0, x - 2);
+                int xm1 = Math.Max(0, x - 1);
+                int xp1 = Math.Min(width - 1, x + 1);
+                int xp2 = Math.Min(width - 1, x + 2);
+                tmp[row + x] = (gray[row + xm2] + 4f * gray[row + xm1] + 6f * gray[row + x] + 4f * gray[row + xp1] + gray[row + xp2]) * (1f / 16f);
+            }
+        }
+
+        byte[] blurred = new byte[total];
+        int[] hist = new int[256];
+        for (int y = 0; y < height; y++)
+        {
+            int ym2 = Math.Max(0, y - 2) * width;
+            int ym1 = Math.Max(0, y - 1) * width;
+            int y0 = y * width;
+            int yp1 = Math.Min(height - 1, y + 1) * width;
+            int yp2 = Math.Min(height - 1, y + 2) * width;
+            for (int x = 0; x < width; x++)
+            {
+                float val = (tmp[ym2 + x] + 4f * tmp[ym1 + x] + 6f * tmp[y0 + x] + 4f * tmp[yp1 + x] + tmp[yp2 + x]) * (1f / 16f);
+                byte bv = (byte)Math.Clamp((int)Math.Round(val), 0, 255);
+                blurred[y0 + x] = bv;
+                hist[bv]++;
+            }
+        }
+
+        // 3. Median auto-Canny thresholds (AutoDoodle sigma = 0.33)
+        int half = total / 2;
+        int acc = 0;
+        int median = 128;
+        for (int v = 0; v < 256; v++)
+        {
+            acc += hist[v];
+            if (acc >= half)
+            {
+                median = v;
+                break;
+            }
+        }
+
+        double sig = Math.Clamp(sigma, 0.05, 0.95);
+        double lower = Math.Max(0.0, (1.0 - sig) * median);
+        double upper = Math.Min(255.0, (1.0 + sig) * median);
+        if (upper < 25.0) upper = 30.0;
+        if (lower < 10.0) lower = Math.Min(upper * 0.45, 12.0);
+        if (upper - lower < 10.0) lower = Math.Max(0.0, upper - 15.0);
+
+        // 4. Sobel gradients + Non-Maximum Suppression + Double-Threshold Hysteresis
+        float[] mag = new float[total];
+        byte[] dir = new byte[total]; // 0=0deg, 1=45deg, 2=90deg, 3=135deg
+        for (int y = 1; y < height - 1; y++)
+        {
+            int rUp = (y - 1) * width;
+            int rMid = y * width;
+            int rDn = (y + 1) * width;
+            for (int x = 1; x < width - 1; x++)
+            {
+                float gx = -blurred[rUp + x - 1] + blurred[rUp + x + 1]
+                           - 2f * blurred[rMid + x - 1] + 2f * blurred[rMid + x + 1]
+                           - blurred[rDn + x - 1] + blurred[rDn + x + 1];
+                float gy = -blurred[rUp + x - 1] - 2f * blurred[rUp + x] - blurred[rUp + x + 1]
+                           + blurred[rDn + x - 1] + 2f * blurred[rDn + x] + blurred[rDn + x + 1];
+                float m = MathF.Sqrt(gx * gx + gy * gy);
+                mag[rMid + x] = m;
+
+                if (m > 0f)
+                {
+                    float angle = MathF.Atan2(gy, gx) * (180f / MathF.PI);
+                    if (angle < 0f) angle += 180f;
+                    if (angle < 22.5f || angle >= 157.5f) dir[rMid + x] = 0;
+                    else if (angle < 67.5f) dir[rMid + x] = 1;
+                    else if (angle < 112.5f) dir[rMid + x] = 2;
+                    else dir[rMid + x] = 3;
+                }
+            }
+        }
+
+        byte[] edgeState = new byte[total]; // 0=none, 1=weak, 2=strong
+        var strongQueue = new Queue<int>();
+        for (int y = 1; y < height - 1; y++)
+        {
+            int row = y * width;
+            for (int x = 1; x < width - 1; x++)
+            {
+                int idx = row + x;
+                float m = mag[idx];
+                if (m < lower) continue;
+
+                float m1, m2;
+                switch (dir[idx])
+                {
+                    case 0: // horizontal gradient -> compare left/right
+                        m1 = mag[idx - 1];
+                        m2 = mag[idx + 1];
+                        break;
+                    case 1: // 45 deg
+                        m1 = mag[idx - width - 1];
+                        m2 = mag[idx + width + 1];
+                        break;
+                    case 2: // vertical gradient -> compare up/down
+                        m1 = mag[idx - width];
+                        m2 = mag[idx + width];
+                        break;
+                    default: // 135 deg
+                        m1 = mag[idx - width + 1];
+                        m2 = mag[idx + width - 1];
+                        break;
+                }
+
+                if (m >= m1 && m >= m2)
+                {
+                    if (m >= upper)
+                    {
+                        edgeState[idx] = 2;
+                        strongQueue.Enqueue(idx);
+                    }
+                    else
+                    {
+                        edgeState[idx] = 1;
+                    }
+                }
+            }
+        }
+
+        while (strongQueue.Count > 0)
+        {
+            int cur = strongQueue.Dequeue();
+            int cx = cur % width;
+            int cy = cur / width;
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                int ny = cy + dy;
+                if (ny <= 0 || ny >= height - 1) continue;
+                int nRow = ny * width;
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = cx + dx;
+                    if (nx <= 0 || nx >= width - 1) continue;
+                    int nIdx = nRow + nx;
+                    if (edgeState[nIdx] == 1)
+                    {
+                        edgeState[nIdx] = 2;
+                        strongQueue.Enqueue(nIdx);
+                    }
+                }
+            }
+        }
+
+        // 5. Trace smooth continuous 8-neighbor contours (minimum-angle continuation, CHAIN_APPROX_NONE style)
+        byte[,] edgeMask = new byte[width, height];
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (edgeState[y * width + x] == 2)
+                edgeMask[x, y] = 1;
+        }
+
+        return TraceContinuousContours(edgeMask, Math.Max(1, minContourLength));
+    }
+
+    private static List<List<Vector2>> TraceContinuousContours(byte[,] edgeMask, int minContourLength)
+    {
+        int width = edgeMask.GetLength(0);
+        int height = edgeMask.GetLength(1);
+        var visited = new bool[width, height];
+        var contours = new List<List<Vector2>>();
+
+        int[] dxs = { 1, 0, -1, 0, 1, -1, -1, 1 };
+        int[] dys = { 0, 1, 0, -1, 1, 1, -1, -1 };
+
+        // Start from edge endpoints first (degree 1) so open curves trace end-to-end without splitting in the middle
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                if (edgeMask[x, y] == 0 || visited[x, y]) continue;
+
+                if (pass == 0)
+                {
+                    int deg = 0;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int nx = x + dxs[k], ny = y + dys[k];
+                        if (nx >= 0 && nx < width && ny >= 0 && ny < height && edgeMask[nx, ny] == 1 && !visited[nx, ny])
+                            deg++;
+                    }
+                    if (deg != 1) continue;
+                }
+
+                var stroke = new List<Vector2>();
+                int cx = x, cy = y;
+                float prevDx = 0f, prevDy = 0f;
+                visited[cx, cy] = true;
+                stroke.Add(new Vector2(cx, cy));
+
+                while (true)
+                {
+                    int bestX = -1, bestY = -1;
+                    float bestScore = float.NegativeInfinity;
+
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int nx = cx + dxs[k];
+                        int ny = cy + dys[k];
+                        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                        if (edgeMask[nx, ny] == 0 || visited[nx, ny]) continue;
+
+                        bool isOrtho = k < 4;
+                        float score = isOrtho ? 0.15f : 0.0f;
+                        if (prevDx != 0f || prevDy != 0f)
+                        {
+                            float len = isOrtho ? 1f : 1.41421356f;
+                            float ndx = dxs[k] / len;
+                            float ndy = dys[k] / len;
+                            score += ndx * prevDx + ndy * prevDy; // prefer straight-ahead continuation
+                        }
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestX = nx;
+                            bestY = ny;
+                        }
+                    }
+
+                    if (bestX < 0) break;
+
+                    float stepDx = bestX - cx;
+                    float stepDy = bestY - cy;
+                    float stepLen = MathF.Sqrt(stepDx * stepDx + stepDy * stepDy);
+                    prevDx = stepDx / stepLen;
+                    prevDy = stepDy / stepLen;
+
+                    cx = bestX;
+                    cy = bestY;
+                    visited[cx, cy] = true;
+                    stroke.Add(new Vector2(cx, cy));
+                }
+
+                if (stroke.Count >= minContourLength)
+                    contours.Add(stroke);
+            }
+        }
+
+        return contours;
+    }
+
+    public static SKBitmap RenderContoursPreview(int width, int height, IReadOnlyList<List<Vector2>> contours)
+    {
+        var bmp = new SKBitmap(Math.Max(1, width), Math.Max(1, height), SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+        using var paint = new SKPaint
+        {
+            Color = SKColors.Black,
+            StrokeWidth = 1f,
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = false
+        };
+        foreach (var contour in contours)
+        {
+            if (contour.Count == 1)
+            {
+                canvas.DrawPoint(contour[0].X, contour[0].Y, paint);
+            }
+            else if (contour.Count > 1)
+            {
+                using var path = new SKPath();
+                path.MoveTo(contour[0].X, contour[0].Y);
+                for (int i = 1; i < contour.Count; i++)
+                    path.LineTo(contour[i].X, contour[i].Y);
+                canvas.DrawPath(path, paint);
+            }
+        }
+        return bmp;
+    }
+
+    public static List<List<Vector2>> BuildContourFirstHumanizeStrokes(
+        byte[,] mask,
+        DrawAlgorithm algo,
+        int minChunkPixels,
+        int scanlineStep,
+        double strength,
+        int minContourLength = 4,
+        bool smartStitch = true,
+        int maxStitchGapPx = 2,
+        Random? rng = null)
+    {
+        int width = mask.GetLength(0);
+        int height = mask.GetLength(1);
+        int minLen = Math.Clamp(minContourLength, 1, 50);
+
+        byte[,] edgeMask = new byte[width, height];
+        byte[,] interiorMask = new byte[width, height];
+        int edgePixels = 0;
+        int interiorPixels = 0;
+
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (mask[x, y] == 0) continue;
+            bool isBoundary = x == 0 || y == 0 || x == width - 1 || y == height - 1
+                              || mask[x - 1, y] == 0 || mask[x + 1, y] == 0
+                              || mask[x, y - 1] == 0 || mask[x, y + 1] == 0;
+            if (isBoundary)
+            {
+                edgeMask[x, y] = 1;
+                edgePixels++;
+            }
+            else
+            {
+                interiorMask[x, y] = 1;
+                interiorPixels++;
+            }
+        }
+
+        if (edgePixels == 0 && interiorPixels == 0)
+            return new List<List<Vector2>>();
+
+        var combined = new List<List<Vector2>>();
+
+        // 1. Trace outer structural contours FIRST (AutoDoodle artist-sketch feel, filtering < minLen dust)
+        if (edgePixels > 0)
+        {
+            var rawOutlines = GenerateDfsStrokes(
+                edgeMask,
+                minChunkPixels: Math.Max(minChunkPixels, minLen),
+                edgeOnly: false,
+                smartStitch: smartStitch,
+                maxStitchGapPx: maxStitchGapPx);
+            var filteredOutlines = rawOutlines.Where(s => s.Count >= minLen).ToList();
+            if (filteredOutlines.Count > 0)
+                combined.AddRange(HumanizeStrokeOrderAndSegmentation(filteredOutlines, strength, rng));
+        }
+
+        // 2. Then trace interior fills (unless EdgeOutline was requested)
+        if (algo != DrawAlgorithm.EdgeOutline && interiorPixels > 0)
+        {
+            var rawInterior = algo == DrawAlgorithm.FastFillZigZag
+                ? GenerateScanlineStrokes(interiorMask, scanlineStep, Math.Max(minChunkPixels, minLen))
+                : GenerateDfsStrokes(interiorMask, Math.Max(minChunkPixels, minLen), edgeOnly: false, smartStitch: smartStitch, maxStitchGapPx: maxStitchGapPx);
+
+            var filteredInterior = rawInterior.Where(s => s.Count >= minLen).ToList();
+            if (filteredInterior.Count > 0)
+                combined.AddRange(HumanizeStrokeOrderAndSegmentation(filteredInterior, strength, rng));
+        }
+
+        // Fallback safety: if mask only had tiny fragments smaller than minLen, preserve the largest stroke
+        if (combined.Count == 0)
+        {
+            var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: smartStitch, maxStitchGapPx: maxStitchGapPx);
+            if (fallback.Count > 0)
+            {
+                var largest = fallback.OrderByDescending(s => s.Count).First();
+                combined.Add(largest);
+            }
+        }
+
+        return combined;
+    }
+
     public static List<List<Vector2>> BuildStrokes(
         SKBitmap maskBitmap,
         bool isColorMask,
@@ -713,9 +1112,26 @@ public static class StrokeEngine
         double humanizeStrength = 0.5,
         Random? rng = null,
         bool smartStitch = true,
-        int maxStitchGapPx = 2)
+        int maxStitchGapPx = 2,
+        bool contourFirst = false,
+        int minContourLength = 1)
     {
         byte[,] mask = ScanMask(maskBitmap, isColorMask);
+
+        if (mode == DrawMode.Humanize && contourFirst)
+        {
+            return BuildContourFirstHumanizeStrokes(
+                mask,
+                algo,
+                minChunkPixels,
+                scanlineStep,
+                humanizeStrength,
+                Math.Max(1, minContourLength),
+                smartStitch,
+                maxStitchGapPx,
+                rng);
+        }
+
         var strokes = algo switch
         {
             DrawAlgorithm.FastFillZigZag => GenerateScanlineStrokes(mask, scanlineStep, minChunkPixels),
@@ -724,7 +1140,14 @@ public static class StrokeEngine
         };
 
         if (mode == DrawMode.Humanize)
+        {
+            if (minContourLength > 1)
+            {
+                var filtered = strokes.Where(s => s.Count >= minContourLength).ToList();
+                if (filtered.Count > 0) strokes = filtered;
+            }
             return HumanizeStrokeOrderAndSegmentation(strokes, humanizeStrength, rng);
+        }
 
         return strokes;
     }
@@ -738,7 +1161,9 @@ public static class StrokeEngine
         DrawMode mode = DrawMode.Bot,
         double humanizeStrength = 0.5,
         bool smartStitch = true,
-        int maxStitchGapPx = 2) =>
+        int maxStitchGapPx = 2,
+        bool contourFirst = false,
+        int minContourLength = 1) =>
         BuildStrokes(
             maskBitmap,
             isColorMask,
@@ -749,7 +1174,9 @@ public static class StrokeEngine
             humanizeStrength,
             mode == DrawMode.Humanize ? new Random(42) : null,
             smartStitch,
-            maxStitchGapPx).Count;
+            maxStitchGapPx,
+            contourFirst,
+            minContourLength).Count;
 
     public static TimeSpan EstimateDrawDuration(
         IEnumerable<int> strokePointCounts,
@@ -894,11 +1321,13 @@ public static class StrokeEngine
     public static List<Vector2> HumanizeStrokePath(
         IReadOnlyList<Vector2> stroke,
         double strength = 0.5,
-        Random? rng = null)
+        Random? rng = null,
+        double jitterScale = 1.0)
     {
         if (stroke is null || stroke.Count == 0)
             return new List<Vector2>();
-        if (stroke.Count <= 2)
+        double jScale = Math.Clamp(jitterScale, 0.0, 2.0);
+        if (stroke.Count <= 2 || jScale <= 0.001)
             return new List<Vector2>(stroke);
 
         int count = stroke.Count;
@@ -914,7 +1343,7 @@ public static class StrokeEngine
         var rand = rng ?? Random.Shared;
         double s = Math.Clamp(strength, 0.1, 1.0);
         float lenScale = MathF.Min(1f, totalLen / 18f);
-        float baseAmp = (float)(0.35 + 1.05 * s) * (0.80f + 0.20f * (float)rand.NextDouble()) * lenScale;
+        float baseAmp = (float)((0.35 + 1.05 * s) * jScale) * (0.80f + 0.20f * (float)rand.NextDouble()) * lenScale;
 
         float cycles = Math.Clamp(totalLen / 110f, 0.75f, 3.0f);
         float sign = rand.Next(2) == 0 ? 1f : -1f;
@@ -978,13 +1407,15 @@ public static class StrokeEngine
         int totalSteps,
         double cornerFactor,
         double strength = 0.5,
-        Random? rng = null)
+        Random? rng = null,
+        double delayScale = 1.0)
     {
         if (baseDelayTicks <= 0)
             return 0L;
 
         var rand = rng ?? Random.Shared;
         double s = Math.Clamp(strength, 0.1, 1.0);
+        double dScale = Math.Clamp(delayScale, 0.5, 2.0);
         double corner = Math.Clamp(cornerFactor, 0.0, 1.0);
         double u = totalSteps <= 1
             ? 0.5
@@ -1003,7 +1434,7 @@ public static class StrokeEngine
         double tri = rand.NextDouble() + rand.NextDouble() - 1.0;
         double jitterMul = 1.0 + tri * jitterRange;
 
-        double totalMul = Math.Clamp((midMul + edgeAdd + cornerAdd) * jitterMul, 0.72, 2.8);
+        double totalMul = Math.Clamp((midMul + edgeAdd + cornerAdd) * jitterMul * dScale, 0.45, 4.5);
         return Math.Max(500L, (long)Math.Round(baseDelayTicks * totalMul));
     }
 
@@ -1372,17 +1803,32 @@ public static class StrokeEngine
             Random? rng = isHumanize ? new Random() : null;
 
             int minPx = isColorMask ? settings.MinChunkPixels : Math.Max(1, settings.MinChunkPixels / 2);
-            var strokes = BuildStrokes(
-                maskBitmap,
-                isColorMask,
-                settings.Algorithm,
-                minPx,
-                settings.ScanlineStep,
-                settings.Mode,
-                strength,
-                rng,
-                settings.SmartStitchStrokes,
-                Math.Clamp(settings.MaxStitchGapPx, 0, 4));
+            double jitterScale = Math.Clamp(settings.HumanizeJitterScale, 0.0, 2.0);
+            double delayScale = Math.Clamp(settings.HumanizeDelayScale, 0.5, 2.0);
+            int minContourLen = Math.Clamp(settings.HumanizeMinContourLength, 1, 50);
+
+            List<List<Vector2>> strokes;
+            if (!isColorMask && isHumanize && settings.HumanizeCannySketch)
+            {
+                var rawContours = ExtractAutoCannyContours(maskBitmap, sigma: 0.33, minContourLength: minContourLen);
+                strokes = HumanizeStrokeOrderAndSegmentation(rawContours, strength, rng);
+            }
+            else
+            {
+                strokes = BuildStrokes(
+                    maskBitmap,
+                    isColorMask,
+                    settings.Algorithm,
+                    minPx,
+                    settings.ScanlineStep,
+                    settings.Mode,
+                    strength,
+                    rng,
+                    settings.SmartStitchStrokes,
+                    Math.Clamp(settings.MaxStitchGapPx, 0, 4),
+                    contourFirst: isHumanize && settings.HumanizeContourFirst,
+                    minContourLength: isHumanize ? minContourLen : 1);
+            }
 
             if (settings.FreeDrawBypass)
                 strokes = EnforceFreeDrawMaxStrokeLength(strokes, maxPointsPerStroke: 250);
@@ -1404,7 +1850,7 @@ public static class StrokeEngine
                 if (rawStroke.Count == 0) continue;
 
                 var stroke = isHumanize
-                    ? HumanizeStrokePath(rawStroke, strength, rng)
+                    ? HumanizeStrokePath(rawStroke, strength, rng, jitterScale)
                     : rawStroke;
 
                 var sw = Stopwatch.StartNew();
@@ -1555,7 +2001,7 @@ public static class StrokeEngine
                     if (isHumanize)
                     {
                         double cornerFactor = ComputeCornerFactor(stroke, pIdx);
-                        long humanTicks = ComputeHumanStepDelayTicks(baseStepTicks, pIdx, stroke.Count, cornerFactor, strength, rng);
+                        long humanTicks = ComputeHumanStepDelayTicks(baseStepTicks, pIdx, stroke.Count, cornerFactor, strength, rng, delayScale);
                         await NativeInput.WaitTicks(humanTicks);
                     }
                     else

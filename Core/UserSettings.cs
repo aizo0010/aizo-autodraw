@@ -147,6 +147,11 @@ public class AppSettings
 
     public DrawMode Mode { get; set; } = DrawMode.Bot;
     public int HumanizeStrengthPct { get; set; } = 50;
+    public bool HumanizeContourFirst { get; set; } = true;
+    public int HumanizeMinContourLength { get; set; } = 4;
+    public bool HumanizeCannySketch { get; set; } = false;
+    public double HumanizeJitterScale { get; set; } = 1.0;
+    public double HumanizeDelayScale { get; set; } = 1.0;
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public bool SmartStitchStrokes { get; set; } = true;
     public int MaxStitchGapPx { get; set; } = 2;
@@ -184,6 +189,11 @@ public class AppSettings
     {
         Mode = Mode,
         HumanizeStrengthPct = HumanizeStrengthPct,
+        HumanizeContourFirst = HumanizeContourFirst,
+        HumanizeMinContourLength = HumanizeMinContourLength,
+        HumanizeCannySketch = HumanizeCannySketch,
+        HumanizeJitterScale = HumanizeJitterScale,
+        HumanizeDelayScale = HumanizeDelayScale,
         Algorithm = Algorithm,
         SmartStitchStrokes = SmartStitchStrokes,
         MaxStitchGapPx = MaxStitchGapPx,

@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.0" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.1" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -591,6 +591,32 @@
                         <Slider Name="GeneralHumanizeSlider" Minimum="10" Maximum="100" Value="50"
                                 TickFrequency="1" IsSnapToTickEnabled="True"
                                 ToolTip.Tip="Humanize Strength (10%-100%): Lower = subtle curves &amp; tight accuracy; higher = looser organic hand movement."/>
+                        <CheckBox Name="HumanizeContourFirstCheck" IsChecked="True" FontSize="11.5"
+                                  Content="Sketch outlines first (AutoDoodle)"
+                                  ToolTip.Tip="Trace outer structural contours first before filling interior shading — gives each color a natural artist-sketch feel."/>
+                        <CheckBox Name="HumanizeCannySketchCheck" IsChecked="False" FontSize="11.5"
+                                  Content="Auto-Canny sketch contours (B&amp;W)"
+                                  ToolTip.Tip="In single-color B&amp;W Humanize mode, extract clean AutoDoodle-style Gaussian + Auto-Canny sketch outlines instead of threshold fill."/>
+                        <Grid ColumnDefinitions="*,6,*,6,*" Margin="0,2,0,0">
+                          <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Min Len"/>
+                            <TextBox Name="HumanizeMinLenInput" Text="4" MinHeight="24" Padding="4,2"
+                                     FontSize="11.5" HorizontalContentAlignment="Center"
+                                     ToolTip.Tip="Minimum contour length (1-20 pts, AutoDoodle default 4): skips tiny micro-dust dots shorter than this in Humanize mode."/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Jitter"/>
+                            <TextBox Name="HumanizeJitterInput" Text="1.0" MinHeight="24" Padding="4,2"
+                                     FontSize="11.5" HorizontalContentAlignment="Center"
+                                     ToolTip.Tip="Hand wobble multiplier (0.0-2.0): set 0.0 for crisp AutoDoodle-style contour drag with zero wobble, or 1.0 for subtle organic hand drift."/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="4" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Pacing"/>
+                            <TextBox Name="HumanizeDelayInput" Text="1.0" MinHeight="24" Padding="4,2"
+                                     FontSize="11.5" HorizontalContentAlignment="Center"
+                                     ToolTip.Tip="Human pacing multiplier (0.5-2.0): tunes natural acceleration/corner slowdown speed without breaking Free Draw safety."/>
+                          </StackPanel>
+                        </Grid>
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Spacing="3">
