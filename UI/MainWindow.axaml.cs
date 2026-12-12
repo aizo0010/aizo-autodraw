@@ -57,11 +57,17 @@ public partial class MainWindow : Window
         DataContext = this;
         InitializeComponent();
 
-        // Title bar dragging (works smoothly on Windows!)
+        // Native Win32 drag (works 100% smoothly on Windows including Snap)
         TitleBar.PointerPressed += (_, e) =>
         {
             if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-                BeginMoveDrag(e);
+            {
+                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+                    NativeInput.StartNativeWindowDrag(hwnd);
+                else
+                    BeginMoveDrag(e);
+            }
         };
 
         MinimizeButton.Click += (_, _) => WindowState = WindowState.Minimized;

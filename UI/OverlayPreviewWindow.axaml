@@ -11,7 +11,7 @@
   <Panel Name="DragSurface" Cursor="SizeAll" Background="#14000000">
     <Image Name="PreviewImg" Stretch="Fill" Opacity="0.72" IsHitTestVisible="False" />
     <Border BorderBrush="#CC3B82F6" BorderThickness="2" IsHitTestVisible="False" />
-    <Border Background="#CC0D111A" CornerRadius="6" Padding="8,4" Margin="6"
+    <Border Background="#DD09090B" BorderBrush="#2A2A32" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="6"
             HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
       <TextBlock Name="HintLabel" FontSize="11" Foreground="#E2E8F0"
                  Text="Drag to align · Left Shift = Start · Left Alt = Cancel" />

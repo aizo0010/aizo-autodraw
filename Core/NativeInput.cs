@@ -106,6 +106,13 @@ public static class NativeInput
         }
     }
 
+    public static void StartNativeWindowDrag(IntPtr hwnd)
+    {
+        if (!OperatingSystem.IsWindows() || hwnd == IntPtr.Zero) return;
+        ReleaseCapture();
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+    }
+
     public static (byte R, byte G, byte B) GetScreenPixelColor(int x, int y)
     {
         if (!OperatingSystem.IsWindows()) return (0, 0, 0);
@@ -324,6 +331,8 @@ public static class NativeInput
     private const int SM_YVIRTUALSCREEN = 77;
     private const int SM_CXVIRTUALSCREEN = 78;
     private const int SM_CYVIRTUALSCREEN = 79;
+    private const uint WM_NCLBUTTONDOWN = 0x00A1;
+    private const int HTCAPTION = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
@@ -405,4 +414,10 @@ public static class NativeInput
 
     [DllImport("gdi32.dll")]
     private static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }

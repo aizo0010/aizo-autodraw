@@ -12,7 +12,7 @@
         ShowInTaskbar="False"
         Focusable="False"
         IsHitTestVisible="False">
-  <Border Background="#DD0D111A" BorderBrush="#3B82F6" BorderThickness="1"
+  <Border Background="#E609090B" BorderBrush="#2A2A32" BorderThickness="1"
           CornerRadius="8" Padding="10,7" IsHitTestVisible="False">
     <TextBlock Name="StatusText" Foreground="#F8FAFC" FontSize="11.5"
                FontWeight="Medium" LineHeight="16" Text="Starting..."

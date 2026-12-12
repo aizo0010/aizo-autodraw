@@ -68,7 +68,11 @@ public partial class OverlayPreviewWindow : Window
     {
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
-            BeginMoveDrag(e);
+            var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+                NativeInput.StartNativeWindowDrag(hwnd);
+            else
+                BeginMoveDrag(e);
         }
     }
 
