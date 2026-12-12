@@ -1,0 +1,397 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:AizoAutoDraw.Core"
+        xmlns:ui="clr-namespace:AizoAutoDraw.UI"
+        x:Class="AizoAutoDraw.UI.MainWindow"
+        x:DataType="ui:MainWindow"
+        Width="920"
+        Height="580"
+        MinWidth="820"
+        MinHeight="500"
+        CanResize="True"
+        WindowStartupLocation="CenterScreen"
+        Title="AutoDraw made by aizo"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="0"
+        SystemDecorations="BorderOnly">
+
+  <Grid RowDefinitions="38,*">
+    <!-- Draggable Modern Title Bar -->
+    <Border Name="TitleBar" Grid.Row="0" Background="#12151E" BorderBrush="#1F2536"
+            BorderThickness="0,0,0,1" Padding="12,0,8,0">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
+          <Ellipse Width="9" Height="9" Fill="#3B82F6"/>
+          <TextBlock Text="AutoDraw made by aizo" FontWeight="Bold" FontSize="13.5"
+                     Foreground="#F8FAFC" VerticalAlignment="Center"/>
+          <Border Background="#1B2336" BorderBrush="#2A3756" BorderThickness="1"
+                  CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
+            <TextBlock Text="v1.0" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+          </Border>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button Name="MinimizeButton" Classes="TitleBarBtn" Width="30" Height="28" Padding="0"
+                  FontSize="13" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                  ToolTip.Tip="Minimize">—</Button>
+          <Button Name="CloseButton" Classes="CloseBtn" Width="30" Height="28" Padding="0"
+                  FontSize="13" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                  ToolTip.Tip="Close">✕</Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Main Content -->
+    <Grid Grid.Row="1" Margin="12" RowDefinitions="*,10,40" ColumnDefinitions="*,12,360">
+      <!-- Left Workspace -->
+      <Grid Grid.Column="0" Grid.RowSpan="3" RowDefinitions="*,10,Auto">
+        <!-- Image Preview Card -->
+        <Border Grid.Row="0" Background="#0B0D12" BorderBrush="#22293B" BorderThickness="1"
+                CornerRadius="10" ClipToBounds="True">
+          <Panel Background="Transparent">
+            <Panel.ContextMenu>
+              <ContextMenu>
+                <MenuItem Name="MenuOpenImage" Header="Open Image..."/>
+                <MenuItem Name="MenuPasteImage" Header="Paste Image (Ctrl+V)"/>
+                <MenuItem Name="MenuSaveImage" Header="Save Processed PNG..."/>
+                <Separator/>
+                <MenuItem Name="MenuClearImage" Header="Clear Image"/>
+              </ContextMenu>
+            </Panel.ContextMenu>
+
+            <Image Name="PreviewImageControl" Stretch="Uniform" Margin="10"/>
+
+            <StackPanel Name="EmptyHintPanel" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="6" IsHitTestVisible="False">
+              <TextBlock Text="No Image Loaded" FontSize="16" FontWeight="SemiBold"
+                         Foreground="#64748B" HorizontalAlignment="Center"/>
+              <TextBlock Text="Click Open or press Ctrl+V to paste an image" FontSize="12"
+                         Foreground="#475569" HorizontalAlignment="Center"/>
+            </StackPanel>
+          </Panel>
+        </Border>
+
+        <!-- Resize & Scale Bar -->
+        <Border Grid.Row="2" Background="#141822" BorderBrush="#232A3C" BorderThickness="1"
+                CornerRadius="10" Padding="12,8">
+          <StackPanel Spacing="6">
+            <Slider Name="SizeSlider" Minimum="10" Maximum="200" Value="100"
+                    TickFrequency="1" IsSnapToTickEnabled="True" Padding="2,0"/>
+            <Grid ColumnDefinitions="Auto,6,*,10,Auto,6,74,10,Auto,6,*,10,Auto">
+              <TextBlock Grid.Column="0" Text="W" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
+              <TextBox Grid.Column="2" Name="WidthInput" Text="300" HorizontalContentAlignment="Center"/>
+
+              <TextBlock Grid.Column="4" Text="Scale" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
+              <TextBox Grid.Column="6" Name="ScaleInput" Text="100%" HorizontalContentAlignment="Center"/>
+
+              <TextBlock Grid.Column="8" Text="H" Classes="Muted" VerticalAlignment="Center" FontWeight="SemiBold"/>
+              <TextBox Grid.Column="10" Name="HeightInput" Text="300" HorizontalContentAlignment="Center"/>
+
+              <CheckBox Grid.Column="12" Name="LockAspectCheck" IsChecked="True" Content="Lock"
+                        FontSize="11.5" VerticalAlignment="Center"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Right Sidebar Card -->
+      <Border Grid.Row="0" Grid.Column="2" Background="#141822" BorderBrush="#232A3C"
+              BorderThickness="1" CornerRadius="10" Padding="6">
+        <TabControl Padding="0" SelectedIndex="0">
+          <!-- AutoColor Tab -->
+          <TabItem Header="AutoColor">
+            <ScrollViewer Padding="4,8">
+              <StackPanel Spacing="8">
+                <!-- Mode Card -->
+                <Border Classes="Card">
+                  <StackPanel Spacing="6">
+                    <CheckBox Name="AutoColorEnableCheck" IsChecked="True" FontWeight="SemiBold"
+                              FontSize="12.5" Content="Enable Auto-Color"/>
+                    <StackPanel Spacing="3">
+                      <TextBlock Classes="Muted" Text="Color Mode"/>
+                      <ComboBox Name="AutoColorModeCombo" SelectedIndex="1" FontSize="12"
+                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Palette Swatches (Click Colors)"/>
+                        <ComboBoxItem Content="K-Means Quantize (Hex / Actions)"/>
+                      </ComboBox>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- Palette Swatches Card -->
+                <Border Name="PaletteModePanel" Classes="Card" IsVisible="False">
+                  <StackPanel Spacing="6">
+                    <Button Name="PickSwatchesButton" Classes="SecondaryAction"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Padding="6,7" FontSize="12" Content="Pick Swatches from Screen"/>
+                    <Grid ColumnDefinitions="*,6,*,6,*">
+                      <Button Name="SavePaletteButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Save"/>
+                      <Button Name="LoadPaletteButton" Grid.Column="2" HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Load"/>
+                      <Button Name="ClearPaletteButton" Grid.Column="4" HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Center" Padding="4,5" FontSize="11" Content="Clear"/>
+                    </Grid>
+                    <Border Background="#0F131C" BorderBrush="#232B3E" BorderThickness="1"
+                            CornerRadius="6" Padding="6" MaxHeight="110">
+                      <ScrollViewer>
+                        <ItemsControl ItemsSource="{Binding PaletteSwatches}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                              <StackPanel Spacing="4"/>
+                            </ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="core:PaletteSwatch">
+                              <Grid ColumnDefinitions="18,8,Auto,*,Auto" VerticalAlignment="Center">
+                                <Border Grid.Column="0" Width="16" Height="16" CornerRadius="4"
+                                        BorderBrush="#55FFFFFF" BorderThickness="1"
+                                        Background="{Binding SwatchBrush}"/>
+                                <TextBlock Grid.Column="2" VerticalAlignment="Center" FontSize="11.5"
+                                           FontWeight="Medium" Text="{Binding DisplayHex}"/>
+                                <TextBlock Grid.Column="3" VerticalAlignment="Center" FontSize="10.5"
+                                           Margin="6,0" Foreground="#94A3B8" Text="{Binding CoordsText}"/>
+                                <Button Grid.Column="4" Classes="TitleBarBtn" Content="×"
+                                        Padding="4,0" FontSize="12" MinHeight="20" MinWidth="22"
+                                        Command="{Binding $parent[ui:MainWindow].RemoveSwatch}"
+                                        CommandParameter="{Binding}"/>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </Border>
+                  </StackPanel>
+                </Border>
+
+                <!-- K-Means Quantize Card -->
+                <Border Name="QuantizeModePanel" Classes="Card" IsVisible="True">
+                  <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Text="Quantization Colors" FontSize="12"
+                                 FontWeight="Medium" VerticalAlignment="Center"/>
+                      <Border Grid.Column="1" Background="#1D2A44" CornerRadius="4" Padding="7,2">
+                        <TextBlock Name="QuantizeCountLabel" Text="12" FontSize="11.5"
+                                   FontWeight="Bold" Foreground="#93C5FD"/>
+                      </Border>
+                    </Grid>
+                    <Slider Name="QuantizeSlider" Minimum="2" Maximum="64" Value="12"
+                            TickFrequency="1" IsSnapToTickEnabled="True"/>
+                    <CheckBox Name="IncludeHashCheck" IsChecked="False" FontSize="12"
+                              Content="Include '#' prefix in Hex"/>
+                    <Button Name="PickHexBoxButton" Classes="SecondaryAction"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                            Padding="6,7" FontSize="12" Content="Quick Pick Hex Input Box"/>
+                    <CheckBox Name="PauseBetweenLayersCheck" IsChecked="False" FontSize="12"
+                              Content="Pause between colors (manual)"/>
+                  </StackPanel>
+                </Border>
+
+                <!-- Optimization & Speed Card -->
+                <Border Classes="Card">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="Optimization &amp; Speed" FontWeight="SemiBold" FontSize="12.5"/>
+                    <CheckBox Name="SkipWhiteCheck" IsChecked="True" FontSize="12"
+                              Content="Skip white / background"/>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="White Skip Threshold" VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="1" Name="WhiteThresholdLabel" Text="225" FontSize="11.5"
+                                 FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Slider Name="WhiteThresholdSlider" Minimum="180" Maximum="255" Value="225"
+                            TickFrequency="1" IsSnapToTickEnabled="True"/>
+                    <CheckBox Name="SmoothColorsCheck" IsChecked="True" FontSize="12"
+                              Content="Smooth / denoise speckles"/>
+                    <CheckBox Name="DitherCheck" IsChecked="False" FontSize="12"
+                              Content="Floyd-Steinberg dithering"/>
+                    <CheckBox Name="DarkestLastCheck" IsChecked="True" FontSize="12"
+                              Content="Draw darkest last (outlines on top)"/>
+
+                    <Grid ColumnDefinitions="*,6,*,6,*" Margin="0,2,0,0">
+                      <StackPanel Grid.Column="0" Spacing="3">
+                        <TextBlock Classes="Muted" Text="Min Speckle"/>
+                        <TextBox Name="MinSpeckleInput" Text="12" HorizontalContentAlignment="Center"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" Spacing="3">
+                        <TextBlock Classes="Muted" Text="Zig-Zag Step"/>
+                        <TextBox Name="ScanlineStepInput" Text="2" HorizontalContentAlignment="Center"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="4" Spacing="3">
+                        <TextBlock Classes="Muted" Text="Switch (ms)"/>
+                        <TextBox Name="SwitchDelayInput" Text="250" HorizontalContentAlignment="Center"/>
+                      </StackPanel>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <!-- Live Status Pill -->
+                <Border Background="#101726" BorderBrush="#223254" BorderThickness="1"
+                        CornerRadius="8" Padding="10,7">
+                  <TextBlock Name="StatusBanner" FontSize="11.5" Foreground="#BFDBFE"
+                             TextWrapping="Wrap"
+                             Text="Load an image, pick your game's Hex box (or swatches), then click Process Image."/>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </TabItem>
+
+          <!-- Layers Tab -->
+          <TabItem Header="Layers">
+            <Grid Margin="4,8" RowDefinitions="Auto,8,*">
+              <Grid Grid.Row="0" ColumnDefinitions="*,6,*,6,*">
+                <Button Name="SelectAllLayersBtn" Grid.Column="0" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="All"/>
+                <Button Name="DeselectAllLayersBtn" Grid.Column="2" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" Padding="4,6" FontSize="11.5" Content="None"/>
+                <Button Name="FullPreviewBtn" Classes="SecondaryAction" Grid.Column="4"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Padding="4,6" FontSize="11.5" Content="Full Preview"/>
+              </Grid>
+              <ScrollViewer Grid.Row="2">
+                <ItemsControl ItemsSource="{Binding ColorLayers}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Spacing="5"/>
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="core:ColorLayer">
+                      <Border Background="#171C28" BorderBrush="#242C40" BorderThickness="1"
+                              CornerRadius="7" Padding="8,5">
+                        <Grid ColumnDefinitions="Auto,6,18,8,*,Auto" VerticalAlignment="Center">
+                          <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" MinWidth="0" Padding="0"/>
+                          <Border Grid.Column="2" Width="16" Height="16" CornerRadius="4"
+                                  BorderBrush="#55FFFFFF" BorderThickness="1"
+                                  Background="{Binding SwatchBrush}"/>
+                          <TextBlock Grid.Column="4" VerticalAlignment="Center" FontSize="11.5"
+                                     TextTrimming="CharacterEllipsis" Text="{Binding DisplayText}"/>
+                          <Button Grid.Column="5" Content="View" Padding="8,3" FontSize="11"
+                                  MinHeight="22" CornerRadius="5"
+                                  Command="{Binding $parent[ui:MainWindow].PreviewLayer}"
+                                  CommandParameter="{Binding}"/>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Grid>
+          </TabItem>
+
+          <!-- Actions Tab -->
+          <TabItem Header="Actions">
+            <Grid Margin="4,8" RowDefinitions="*,8,Auto">
+              <ScrollViewer Grid.Row="0">
+                <ItemsControl ItemsSource="{Binding MacroActions}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Spacing="4"/>
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="core:MacroAction">
+                      <Border Background="#171C28" BorderBrush="#242C40" BorderThickness="1"
+                              CornerRadius="7" Padding="10,5" MinHeight="32">
+                        <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                          <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11.5"
+                                     TextTrimming="CharacterEllipsis" Text="{Binding DisplayText}"/>
+                          <Button Grid.Column="1" Classes="TitleBarBtn" Content="×"
+                                  Padding="6,0" FontSize="12" MinHeight="22" MinWidth="24"
+                                  Command="{Binding $parent[ui:MainWindow].RemoveMacroAction}"
+                                  CommandParameter="{Binding}"/>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <StackPanel Grid.Row="2" Spacing="6">
+                <Button Name="ClearActionsBtn" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center" Padding="6,7" FontSize="11.5"
+                        Content="Clear All Actions"/>
+                <TextBlock Classes="Muted" TextWrapping="Wrap"
+                           Text="Tip: Use 'Quick Pick Hex Input Box' in AutoColor to auto-generate the Hex macro."/>
+              </StackPanel>
+            </Grid>
+          </TabItem>
+
+          <!-- General Tab -->
+          <TabItem Header="General">
+            <ScrollViewer Padding="4,8">
+              <StackPanel Spacing="8">
+                <Border Classes="Card">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="Drawing Engine" FontWeight="SemiBold" FontSize="12.5"/>
+                    <StackPanel Spacing="3">
+                      <TextBlock Classes="Muted" Text="Draw Algorithm"/>
+                      <ComboBox Name="AlgorithmCombo" SelectedIndex="0" FontSize="12"
+                                Padding="8,5" MinHeight="30" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Fast Fill (Zig-Zag)"/>
+                        <ComboBoxItem Content="DFS Connected"/>
+                        <ComboBoxItem Content="Edge Outline"/>
+                      </ComboBox>
+                    </StackPanel>
+                    <Grid ColumnDefinitions="*,8,*">
+                      <StackPanel Grid.Column="0" Spacing="3">
+                        <TextBlock Classes="Muted" Text="Step Delay (ms)"/>
+                        <TextBox Name="StepDelayInput" Text="0.8" HorizontalContentAlignment="Center"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" Spacing="3">
+                        <TextBlock Classes="Muted" Text="Stroke Gap (ms)"/>
+                        <TextBox Name="StrokeGapInput" Text="30" HorizontalContentAlignment="Center"/>
+                      </StackPanel>
+                    </Grid>
+                    <CheckBox Name="FreeDrawBypassCheck" IsChecked="True" FontSize="12"
+                              Content="Free Draw Rate-Limit Bypass"/>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="Card">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="Single-Color B&amp;W Mode" FontWeight="SemiBold" FontSize="12.5"/>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Classes="Muted" Text="Darkness Threshold" VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="1" Name="BwThresholdLabel" Text="127" FontSize="11.5"
+                                 FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Slider Name="BwThresholdSlider" Minimum="1" Maximum="254" Value="127"
+                            TickFrequency="1" IsSnapToTickEnabled="True"/>
+                    <CheckBox Name="BwInvertCheck" IsChecked="False" FontSize="12" Content="Invert B&amp;W"/>
+                    <CheckBox Name="BwOutlineCheck" IsChecked="False" FontSize="12" Content="Outline Only"/>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="Card">
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="Hotkeys" FontWeight="SemiBold" FontSize="12.5"/>
+                    <TextBlock Classes="Muted" Text="Left Shift — Start Drawing"/>
+                    <TextBlock Classes="Muted" Text="\ (Backslash) — Pause / Resume"/>
+                    <TextBlock Classes="Muted" Text="Left Alt — Emergency Stop / Cancel"/>
+                    <TextBlock Classes="Muted" Text="Ctrl+V — Paste Image from Clipboard"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </TabItem>
+        </TabControl>
+      </Border>
+
+      <!-- Bottom Action Bar -->
+      <Grid Grid.Row="2" Grid.Column="2" ColumnDefinitions="70,8,*,8,*">
+        <Button Name="OpenButton" Classes="SecondaryAction" Grid.Column="0"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                FontSize="12.5" Content="Open"/>
+        <Button Name="ProcessButton" Classes="SecondaryAction" Grid.Column="2"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                FontSize="13" Content="Process Image"/>
+        <Button Name="BeginButton" Classes="PrimaryAction" Grid.Column="4"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                FontSize="13" Content="Begin Drawing"/>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>

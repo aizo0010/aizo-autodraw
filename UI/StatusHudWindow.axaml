@@ -1,0 +1,21 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="AizoAutoDraw.UI.StatusHudWindow"
+        Title="StatusHud"
+        SizeToContent="WidthAndHeight"
+        MinWidth="190"
+        Background="Transparent"
+        TransparencyLevelHint="Transparent"
+        SystemDecorations="None"
+        Topmost="True"
+        ShowActivated="False"
+        ShowInTaskbar="False"
+        Focusable="False"
+        IsHitTestVisible="False">
+  <Border Background="#DD0D111A" BorderBrush="#3B82F6" BorderThickness="1"
+          CornerRadius="8" Padding="10,7" IsHitTestVisible="False">
+    <TextBlock Name="StatusText" Foreground="#F8FAFC" FontSize="11.5"
+               FontWeight="Medium" LineHeight="16" Text="Starting..."
+               IsHitTestVisible="False" />
+  </Border>
+</Window>

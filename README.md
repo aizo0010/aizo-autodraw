@@ -1,0 +1,67 @@
+# AutoDraw made by aizo
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![.NET 8](https://img.shields.io/badge/.NET-8.0--windows-512BD4)
+![Avalonia UI](https://img.shields.io/badge/UI-Avalonia%2011-0D6EFD)
+
+A modern Windows desktop mouse-automation auto-drawing application built with C#, .NET 8, and Avalonia UI—designed for smooth multi-color drawing across games and desktop canvases (Roblox *Free Draw!*, *Spray Paint!*, *Gartic Phone*, *Skribbl.io*, MS Paint, and more).
+
+---
+
+## Features
+
+- **Modern Obsidian Dark UI** — Draggable custom header, rounded workspace cards, cobalt-blue accents, and live quantized image preview.
+- **Built-In Auto-Color Engine**
+  - **Palette Swatches Mode:** Click **Pick Swatches from Screen** and click color buttons directly in your game to capture exact screen coordinates and RGB colors via Win32 `GetPixel`. Save and reload `.json` palettes anytime.
+  - **K-Means++ Quantize + Hex Macro Mode:** Quantizes any image into `2–64` optimal colors using perceptual Redmean color distance, with a one-click **Quick Pick Hex Input Box** button that builds a reliable color-switching macro.
+  - **Manual Pause Option:** Pause automatically between color layers if you prefer switching colors yourself.
+- **Fast Fill (Zig-Zag) & Stroke Optimization**
+  - **Fast Fill (Zig-Zag Scanline):** Chains horizontal runs into continuous serpentine strokes with nearest-neighbor ordering, dramatically cutting stroke counts.
+  - **DFS Connected & Edge Outline Modes:** Additional algorithms for sketches and line art.
+  - **3×3 Majority Speckle Denoising & White Skip Threshold:** Automatically removes anti-aliasing specks and skips off-white backgrounds.
+  - **Layers Tab:** Toggle individual color layers, view pixel + stroke counts, and preview single layers before drawing.
+- **Native Win32 Hardware Input & Non-Activating HUD**
+  - Pure 64-bit Win32 `SendInput` for both virtual-desktop mouse strokes and hardware scan-code keyboard input (ensuring Hex color fields in games accept typed colors reliably).
+  - Non-activating, click-through status HUD (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`) that never steals focus from your game while drawing.
+
+---
+
+## Build & Run (Windows)
+
+Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
+
+```powershell
+git clone https://github.com/aizo0010/aizo-autodraw.git
+cd aizo-autodraw
+dotnet build AizoAutoDraw.csproj -c Release
+```
+
+Run the built executable:
+```text
+bin\Release\net8.0-windows\AizoAutoDraw.exe
+```
+
+---
+
+## Usage
+
+1. Click **Open** (or press `Ctrl+V`) to load an image and resize it to fit your target canvas.
+2. In the **AutoColor** tab:
+   - **Clickable palette games:** Select **Palette Swatches (Click Colors)** → click **Pick Swatches from Screen** → left-click each color button → right-click to stop.
+   - **Hex color box games (e.g. Roblox *Free Draw!*):** Select **K-Means Quantize (Hex / Actions)** → adjust color count → click **Quick Pick Hex Input Box** → left-click the game's Hex text box.
+3. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
+4. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
+
+### Hotkeys
+
+| Action | Key |
+| --- | --- |
+| Start Drawing | `Left Shift` |
+| Pause / Resume | `\` (Backslash) |
+| Emergency Stop / Cancel | `Left Alt` |
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
