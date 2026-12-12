@@ -11,6 +11,10 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI** — Draggable custom header, rounded workspace cards, cobalt-blue accents, and live quantized image preview.
+- **Two Drawing Modes: Bot & Humanize**
+  - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
+  - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.
+  - **Humanize Strength (`10%–100%`):** Tune realism from **Subtle** (`10%–35%`), **Balanced** (`36%–69%`, default `50%`), to **Organic** (`70%–100%`) directly from either the **AutoColor** or **General** tab.
 - **Built-In Auto-Color Engine**
   - **Palette Swatches Mode:** Click **Pick Swatches from Screen** and click color buttons directly in your game to capture exact screen coordinates and RGB colors via Win32 `GetPixel`. Save and reload `.json` palettes anytime.
   - **K-Means++ Quantize + Hex Macro Mode:** Quantizes any image into `2–64` optimal colors using perceptual Redmean color distance, with a one-click **Quick Pick Hex Input Box** button that builds a reliable color-switching macro.
@@ -46,11 +50,12 @@ bin\Release\net8.0-windows\AizoAutoDraw.exe
 ## Usage
 
 1. Click **Open** (or press `Ctrl+V`) to load an image and resize it to fit your target canvas.
-2. In the **AutoColor** tab:
+2. Choose your **Drawing Mode** (**Bot** for fast deterministic strokes, or **Humanize** for natural curved strokes & human pacing — adjust **Humanize Strength** between `10%` and `100%` if using Humanize). The selector is synchronized across both the **AutoColor** and **General** tabs.
+3. In the **AutoColor** tab:
    - **Clickable palette games:** Select **Palette Swatches (Click Colors)** → click **Pick Swatches from Screen** → left-click each color button → right-click to stop.
    - **Hex color box games (e.g. Roblox *Free Draw!*):** Select **K-Means Quantize (Hex / Actions)** → adjust color count → click **Quick Pick Hex Input Box** → left-click the game's Hex text box.
-3. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
-4. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
+4. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
+5. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
 
 ### Hotkeys
 

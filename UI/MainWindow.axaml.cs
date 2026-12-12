@@ -54,6 +54,9 @@ public partial class MainWindow : Window
     private bool _isDraggingWindow;
     private PixelPoint _dragStartWindowPos;
     private (int X, int Y) _dragStartCursor;
+    private DrawMode _drawMode = DrawMode.Bot;
+    private int _humanizeStrengthPct = 50;
+    private bool _syncingDrawModeControls;
 
     public MainWindow()
     {
@@ -129,6 +132,17 @@ public partial class MainWindow : Window
         HeightInput.KeyDown += (_, e) => { if (e.Key == Key.Enter) ApplyHeightInput(); };
         ScaleInput.KeyDown += (_, e) => { if (e.Key == Key.Enter) ApplyScaleInput(); };
 
+        // Drawing Mode (Bot / Humanize) controls — synchronized across AutoColor & General tabs
+        AutoColorBotModeBtn.Click += (_, _) => ApplyDrawMode(DrawMode.Bot, announce: true);
+        AutoColorHumanizeModeBtn.Click += (_, _) => ApplyDrawMode(DrawMode.Humanize, announce: true);
+        GeneralBotModeBtn.Click += (_, _) => ApplyDrawMode(DrawMode.Bot, announce: true);
+        GeneralHumanizeModeBtn.Click += (_, _) => ApplyDrawMode(DrawMode.Humanize, announce: true);
+
+        AutoColorHumanizeSlider.ValueChanged += (_, _) =>
+            ApplyHumanizeStrength((int)Math.Round(AutoColorHumanizeSlider.Value));
+        GeneralHumanizeSlider.ValueChanged += (_, _) =>
+            ApplyHumanizeStrength((int)Math.Round(GeneralHumanizeSlider.Value));
+
         // Auto-Color controls
         AutoColorModeCombo.SelectionChanged += (_, _) => UpdateModeVisibility();
         QuantizeSlider.ValueChanged += (_, _) =>
@@ -168,6 +182,8 @@ public partial class MainWindow : Window
             SetStatus("Cleared all color-switch actions.");
         };
 
+        ApplyHumanizeStrength(50);
+        ApplyDrawMode(DrawMode.Bot, announce: false);
         UpdateModeVisibility();
         LoadLastPalette();
         NativeInput.Start();
@@ -187,6 +203,70 @@ public partial class MainWindow : Window
     private void SetStatus(string text)
     {
         StatusBanner.Text = text;
+    }
+
+    private static string FormatHumanizeStrength(int pct)
+    {
+        int clamped = Math.Clamp(pct, 10, 100);
+        string tier = clamped <= 35 ? "Subtle" : clamped >= 70 ? "Organic" : "Balanced";
+        return $"{clamped}% ({tier})";
+    }
+
+    private static string FormatDrawModeLabel(DrawSettings settings) =>
+        settings.Mode == DrawMode.Humanize
+            ? $"Humanize ({(int)Math.Round(Math.Clamp(settings.HumanizeStrength, 0.1, 1.0) * 100)}%)"
+            : "Bot";
+
+    private void ApplyDrawMode(DrawMode mode, bool announce)
+    {
+        _drawMode = mode;
+        bool isHumanize = mode == DrawMode.Humanize;
+        string hint = isHumanize
+            ? "Natural curved strokes & human pacing (still fast)"
+            : "Fast deterministic strokes";
+
+        AutoColorBotModeBtn.Classes.Set("ModeActive", !isHumanize);
+        AutoColorHumanizeModeBtn.Classes.Set("ModeActive", isHumanize);
+        GeneralBotModeBtn.Classes.Set("ModeActive", !isHumanize);
+        GeneralHumanizeModeBtn.Classes.Set("ModeActive", isHumanize);
+
+        AutoColorModeHintText.Text = hint;
+        GeneralModeHintText.Text = hint;
+
+        AutoColorHumanizePanel.IsVisible = isHumanize;
+        GeneralHumanizePanel.IsVisible = isHumanize;
+
+        if (announce)
+        {
+            SetStatus(isHumanize
+                ? $"Drawing Mode: Humanize · {FormatHumanizeStrength(_humanizeStrengthPct)} — natural curved strokes & human pacing."
+                : "Drawing Mode: Bot — fast deterministic strokes.");
+        }
+    }
+
+    private void ApplyHumanizeStrength(int pct)
+    {
+        if (_syncingDrawModeControls) return;
+        _syncingDrawModeControls = true;
+        try
+        {
+            _humanizeStrengthPct = Math.Clamp(pct, 10, 100);
+            string label = FormatHumanizeStrength(_humanizeStrengthPct);
+
+            if (AutoColorHumanizeSlider is not null && (int)Math.Round(AutoColorHumanizeSlider.Value) != _humanizeStrengthPct)
+                AutoColorHumanizeSlider.Value = _humanizeStrengthPct;
+            if (GeneralHumanizeSlider is not null && (int)Math.Round(GeneralHumanizeSlider.Value) != _humanizeStrengthPct)
+                GeneralHumanizeSlider.Value = _humanizeStrengthPct;
+
+            if (AutoColorHumanizeStrengthLabel is not null)
+                AutoColorHumanizeStrengthLabel.Text = label;
+            if (GeneralHumanizeStrengthLabel is not null)
+                GeneralHumanizeStrengthLabel.Text = label;
+        }
+        finally
+        {
+            _syncingDrawModeControls = false;
+        }
     }
 
     private void UpdateModeVisibility()
@@ -627,6 +707,8 @@ public partial class MainWindow : Window
         return new DrawSettings
         {
             Algorithm = (DrawAlgorithm)Math.Clamp(AlgorithmCombo.SelectedIndex, 0, 2),
+            Mode = _drawMode,
+            HumanizeStrength = Math.Clamp(_humanizeStrengthPct / 100.0, 0.1, 1.0),
             StepDelayMs = stepMs,
             StrokeGapMs = gapMs,
             MinChunkPixels = minPx,
@@ -687,7 +769,7 @@ public partial class MainWindow : Window
 
             UpdateDisplayedBitmap(_autoColorResult.QuantizedPreview);
             int totalPx = _autoColorResult.Layers.Sum(l => l.PixelCount);
-            SetStatus($"Ready: {ColorLayers.Count} layers · {totalStrokes:N0} strokes ({totalPx:N0} px).");
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes ({totalPx:N0} px).");
             return ColorLayers.Count > 0;
         }
         else
@@ -703,7 +785,7 @@ public partial class MainWindow : Window
             UpdateDisplayedBitmap(_monoProcessedBitmap);
             int strokes = StrokeEngine.EstimateStrokeCount(
                 _monoProcessedBitmap, isColorMask: false, drawSettings.Algorithm, Math.Max(1, drawSettings.MinChunkPixels / 2), drawSettings.ScanlineStep);
-            SetStatus($"Ready (B&W mode): {strokes:N0} strokes.");
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · B&W]: {strokes:N0} strokes.");
             return true;
         }
     }
@@ -796,42 +878,72 @@ public partial class MainWindow : Window
         int width,
         int height)
     {
+        string modeLabel = FormatDrawModeLabel(settings);
+        SetStatus($"Drawing [{modeLabel}] — {activeLayers.Count} color layer(s)...");
+
         var hud = new StatusHudWindow();
         hud.Position = new PixelPoint((int)origin.X + width + 12, (int)origin.Y);
         hud.Show();
+        hud.UpdateText($"Mode: {modeLabel}\nStarting...");
+
+        Action<string> onHudStatus = msg =>
+        {
+            string formatted = msg.Contains("Mode:", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("[Bot]", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("[Humanize", StringComparison.OrdinalIgnoreCase)
+                ? msg
+                : $"Mode: {modeLabel}\n{msg}";
+            hud.UpdateText(formatted);
+        };
 
         _ = Task.Run(async () =>
         {
             var (completed, drawn) = await StrokeEngine.DrawColorLayersAsync(
-                activeLayers, mode, actions, origin, settings, hud.UpdateText);
+                activeLayers, mode, actions, origin, settings, onHudStatus);
 
             Dispatcher.UIThread.Post(() =>
             {
                 hud.Close();
                 RestoreMainWindow();
                 SetStatus(completed
-                    ? $"Finished drawing {drawn} color layer(s)!"
-                    : $"Stopped after {drawn}/{activeLayers.Count} layer(s).");
+                    ? $"Finished drawing {drawn} color layer(s) [{modeLabel}]!"
+                    : $"Stopped after {drawn}/{activeLayers.Count} layer(s) [{modeLabel}].");
             });
         });
     }
 
     private void StartMonoDrawTask(SKBitmap monoBmp, Vector2 origin, DrawSettings settings)
     {
+        string modeLabel = FormatDrawModeLabel(settings);
+        SetStatus($"Drawing [{modeLabel} · B&W]...");
+
         var hud = new StatusHudWindow();
         hud.Position = new PixelPoint((int)origin.X + monoBmp.Width + 12, (int)origin.Y);
         hud.Show();
+        hud.UpdateText($"Mode: {modeLabel}\nStarting...");
+
+        Action<string> onHudStatus = msg =>
+        {
+            string formatted = msg.Contains("Mode:", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("[Bot]", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("[Humanize", StringComparison.OrdinalIgnoreCase)
+                ? msg
+                : $"Mode: {modeLabel}\n{msg}";
+            hud.UpdateText(formatted);
+        };
 
         _ = Task.Run(async () =>
         {
             bool completed = await StrokeEngine.DrawSingleAsync(
-                monoBmp, isColorMask: false, origin, settings, "B&W Draw", hud.UpdateText);
+                monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus);
 
             Dispatcher.UIThread.Post(() =>
             {
                 hud.Close();
                 RestoreMainWindow();
-                SetStatus(completed ? "Finished B&W drawing!" : "Drawing stopped.");
+                SetStatus(completed
+                    ? $"Finished B&W drawing [{modeLabel}]!"
+                    : $"Drawing stopped [{modeLabel}].");
             });
         });
     }

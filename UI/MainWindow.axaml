@@ -14,6 +14,56 @@
         SystemDecorations="BorderOnly"
         Background="#09090B">
 
+  <Window.Styles>
+    <Style Selector="Border.SegmentedTrack">
+      <Setter Property="Background" Value="#0A0A0D" />
+      <Setter Property="BorderBrush" Value="#232329" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="Button.ModeSegment">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.ModeSegment:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#18181E" />
+      <Setter Property="BorderBrush" Value="#2A2A32" />
+      <Setter Property="Foreground" Value="#E4E4E7" />
+    </Style>
+    <Style Selector="Button.ModeSegment:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#141419" />
+      <Setter Property="BorderBrush" Value="#2A2A32" />
+      <Setter Property="Foreground" Value="#E4E4E7" />
+    </Style>
+    <Style Selector="Button.ModeSegment.ModeActive">
+      <Setter Property="Background" Value="#3B82F6" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.ModeSegment.ModeActive:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2563EB" />
+      <Setter Property="BorderBrush" Value="#93C5FD" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.ModeSegment.ModeActive:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1D4ED8" />
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+  </Window.Styles>
+
   <Grid RowDefinitions="40,*">
     <!-- Draggable Modern Pitch-Dark Title Bar -->
     <Border Name="TitleBar" Grid.Row="0" Background="#0E0E11" BorderBrush="#222227"
@@ -25,7 +75,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.2" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.3" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -101,6 +151,35 @@
           <TabItem Header="AutoColor">
             <ScrollViewer Padding="4,8">
               <StackPanel Spacing="8">
+                <!-- Drawing Mode Card (Bot / Humanize) -->
+                <Border Classes="Card" Padding="10,8">
+                  <StackPanel Spacing="5">
+                    <TextBlock Text="Drawing Mode" FontWeight="SemiBold" FontSize="12.5"/>
+                    <Border Classes="SegmentedTrack">
+                      <Grid ColumnDefinitions="*,4,*">
+                        <Button Name="AutoColorBotModeBtn" Grid.Column="0"
+                                Classes="ModeSegment ModeActive" Content="Bot"/>
+                        <Button Name="AutoColorHumanizeModeBtn" Grid.Column="2"
+                                Classes="ModeSegment" Content="Humanize"/>
+                      </Grid>
+                    </Border>
+                    <TextBlock Name="AutoColorModeHintText" Classes="Muted"
+                               TextWrapping="Wrap" Text="Fast deterministic strokes"/>
+                    <StackPanel Name="AutoColorHumanizePanel" Spacing="3" IsVisible="False" Margin="0,2,0,0">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Classes="Muted" Text="Humanize Strength" VerticalAlignment="Center"/>
+                        <Border Grid.Column="1" Background="#18181D" BorderBrush="#2B2B33"
+                                BorderThickness="1" CornerRadius="4" Padding="6,1">
+                          <TextBlock Name="AutoColorHumanizeStrengthLabel" Text="50% (Balanced)"
+                                     FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                        </Border>
+                      </Grid>
+                      <Slider Name="AutoColorHumanizeSlider" Minimum="10" Maximum="100" Value="50"
+                              TickFrequency="1" IsSnapToTickEnabled="True"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
                 <!-- Mode Card -->
                 <Border Classes="Card">
                   <StackPanel Spacing="6">
@@ -321,6 +400,31 @@
                 <Border Classes="Card">
                   <StackPanel Spacing="8">
                     <TextBlock Text="Drawing Engine" FontWeight="SemiBold" FontSize="12.5"/>
+                    <StackPanel Spacing="4">
+                      <TextBlock Classes="Muted" Text="Drawing Mode"/>
+                      <Border Classes="SegmentedTrack">
+                        <Grid ColumnDefinitions="*,4,*">
+                          <Button Name="GeneralBotModeBtn" Grid.Column="0"
+                                  Classes="ModeSegment ModeActive" Content="Bot"/>
+                          <Button Name="GeneralHumanizeModeBtn" Grid.Column="2"
+                                  Classes="ModeSegment" Content="Humanize"/>
+                        </Grid>
+                      </Border>
+                      <TextBlock Name="GeneralModeHintText" Classes="Muted"
+                                 TextWrapping="Wrap" Text="Fast deterministic strokes"/>
+                      <StackPanel Name="GeneralHumanizePanel" Spacing="3" IsVisible="False" Margin="0,2,0,0">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0" Classes="Muted" Text="Humanize Strength" VerticalAlignment="Center"/>
+                          <Border Grid.Column="1" Background="#18181D" BorderBrush="#2B2B33"
+                                  BorderThickness="1" CornerRadius="4" Padding="6,1">
+                            <TextBlock Name="GeneralHumanizeStrengthLabel" Text="50% (Balanced)"
+                                       FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                          </Border>
+                        </Grid>
+                        <Slider Name="GeneralHumanizeSlider" Minimum="10" Maximum="100" Value="50"
+                                TickFrequency="1" IsSnapToTickEnabled="True"/>
+                      </StackPanel>
+                    </StackPanel>
                     <StackPanel Spacing="3">
                       <TextBlock Classes="Muted" Text="Draw Algorithm"/>
                       <ComboBox Name="AlgorithmCombo" SelectedIndex="0" FontSize="12"

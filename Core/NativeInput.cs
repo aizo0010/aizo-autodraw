@@ -77,16 +77,71 @@ public static class NativeInput
         SendMouseInput(nx, ny, flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
     }
 
-    public static async Task ReliableClickAt(int x, int y, bool right = false, int holdMs = 45)
+    public static async Task MoveHumanizedToAsync(
+        int targetX,
+        int targetY,
+        double humanizeStrength = 0.5,
+        Random? rng = null)
     {
-        MoveTo(Math.Max(0, x - 2), y);
-        await WaitMs(20);
-        MoveTo(x, y);
-        await WaitMs(35);
+        var rand = rng ?? Random.Shared;
+        double s = Math.Clamp(humanizeStrength, 0.1, 1.0);
+        Vector2 start = MousePos;
+        if (start == Vector2.Zero && OperatingSystem.IsWindows())
+        {
+            var (cx, cy) = GetCursorScreenPos();
+            start = new Vector2(cx, cy);
+        }
+
+        var arc = StrokeEngine.BuildHumanizedArc(start, new Vector2(targetX, targetY), s, rand);
+        for (int i = 1; i < arc.Count; i++)
+        {
+            MoveTo((int)MathF.Round(arc[i].X), (int)MathF.Round(arc[i].Y));
+            double u = arc.Count > 2 ? (i - 1) / (double)(arc.Count - 2) : 0.5;
+            double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
+            long ticks = (long)Math.Round((9_500.0 + 4_500.0 * edge) * (0.88 + rand.NextDouble() * 0.24));
+            await WaitTicks(ticks);
+        }
+    }
+
+    public static async Task ReliableClickAt(
+        int x,
+        int y,
+        bool right = false,
+        int holdMs = 45,
+        bool humanize = false,
+        double humanizeStrength = 0.5,
+        Random? rng = null)
+    {
+        if (!humanize)
+        {
+            MoveTo(Math.Max(0, x - 2), y);
+            await WaitMs(20);
+            MoveTo(x, y);
+            await WaitMs(35);
+            MouseDown(right);
+            await WaitMs(holdMs);
+            MouseUp(right);
+            await WaitMs(35);
+            return;
+        }
+
+        var rand = rng ?? Random.Shared;
+        double s = Math.Clamp(humanizeStrength, 0.1, 1.0);
+        int maxOffset = s >= 0.4 ? 2 : 1;
+        int jx = x + rand.Next(-maxOffset, maxOffset + 1);
+        int jy = y + rand.Next(-maxOffset, maxOffset + 1);
+
+        await MoveHumanizedToAsync(jx, jy, s, rand);
+        await WaitMs(20.0 + rand.NextDouble() * 20.0);
+
+        double actualHoldMs = holdMs <= 60
+            ? (35.0 + rand.NextDouble() * 25.0)
+            : (holdMs - 10.0 + rand.NextDouble() * 25.0);
+
         MouseDown(right);
-        await WaitMs(holdMs);
+        await WaitMs(actualHoldMs);
         MouseUp(right);
-        await WaitMs(35);
+        await WaitMs(22.0 + rand.NextDouble() * 22.0);
     }
 
     public static void FocusWindowAt(int x, int y)
@@ -249,9 +304,16 @@ public static class NativeInput
             SendHardwareKey(vk, keyUp: true, isExtended: ext);
     }
 
-    public static void TypeTextHardware(string? text)
+    public static void TypeTextHardware(
+        string? text,
+        bool humanize = false,
+        double humanizeStrength = 0.5,
+        Random? rng = null)
     {
         if (string.IsNullOrEmpty(text) || !OperatingSystem.IsWindows()) return;
+
+        var rand = humanize ? (rng ?? Random.Shared) : null;
+        double s = humanize ? Math.Clamp(humanizeStrength, 0.1, 1.0) : 0.0;
 
         foreach (char ch in text)
         {
@@ -261,24 +323,49 @@ public static class NativeInput
             ushort vk = (ushort)(vkScan & 0xFF);
             bool needShift = (vkScan & 0x100) != 0;
 
+            if (!humanize)
+            {
+                if (needShift)
+                {
+                    SendHardwareKey(VK_LSHIFT, keyUp: false);
+                    Thread.Sleep(15);
+                }
+
+                SendHardwareKey(vk, keyUp: false);
+                Thread.Sleep(25);
+                SendHardwareKey(vk, keyUp: true);
+                Thread.Sleep(15);
+
+                if (needShift)
+                {
+                    SendHardwareKey(VK_LSHIFT, keyUp: true);
+                    Thread.Sleep(15);
+                }
+
+                Thread.Sleep(10);
+                continue;
+            }
+
             if (needShift)
             {
                 SendHardwareKey(VK_LSHIFT, keyUp: false);
-                Thread.Sleep(15);
+                Thread.Sleep(12 + rand!.Next(0, 12));
             }
 
             SendHardwareKey(vk, keyUp: false);
-            Thread.Sleep(25);
+            Thread.Sleep(18 + rand!.Next(0, (int)Math.Round(12.0 + 12.0 * s)));
             SendHardwareKey(vk, keyUp: true);
-            Thread.Sleep(15);
+            Thread.Sleep(12 + rand.Next(0, 21));
 
             if (needShift)
             {
                 SendHardwareKey(VK_LSHIFT, keyUp: true);
-                Thread.Sleep(15);
+                Thread.Sleep(12 + rand.Next(0, 11));
             }
 
-            Thread.Sleep(10);
+            Thread.Sleep(12 + rand.Next(0, 21));
+            if (rand.NextDouble() < 0.15 * s)
+                Thread.Sleep(10 + rand.Next(0, 18));
         }
     }
 

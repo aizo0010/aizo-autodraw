@@ -60,22 +60,48 @@ public class MacroAction
         };
     }
 
-    public async Task ExecuteAsync()
+    public async Task ExecuteAsync(bool humanize = false, double humanizeStrength = 0.5, Random? rng = null)
     {
         switch (Type)
         {
             case MacroActionType.LeftClick when Position.HasValue:
-                await NativeInput.ReliableClickAt((int)Position.Value.X, (int)Position.Value.Y, right: false, holdMs: 45);
+                await NativeInput.ReliableClickAt(
+                    (int)Position.Value.X,
+                    (int)Position.Value.Y,
+                    right: false,
+                    holdMs: 45,
+                    humanize: humanize,
+                    humanizeStrength: humanizeStrength,
+                    rng: rng);
                 break;
             case MacroActionType.RightClick when Position.HasValue:
-                await NativeInput.ReliableClickAt((int)Position.Value.X, (int)Position.Value.Y, right: true, holdMs: 45);
+                await NativeInput.ReliableClickAt(
+                    (int)Position.Value.X,
+                    (int)Position.Value.Y,
+                    right: true,
+                    holdMs: 45,
+                    humanize: humanize,
+                    humanizeStrength: humanizeStrength,
+                    rng: rng);
                 break;
             case MacroActionType.MoveTo when Position.HasValue:
-                NativeInput.MoveTo((int)Position.Value.X, (int)Position.Value.Y);
-                await NativeInput.WaitMs(20);
+                if (humanize)
+                {
+                    await NativeInput.MoveHumanizedToAsync(
+                        (int)Position.Value.X,
+                        (int)Position.Value.Y,
+                        humanizeStrength,
+                        rng);
+                    await NativeInput.WaitMs(14.0 + (rng ?? Random.Shared).NextDouble() * 14.0);
+                }
+                else
+                {
+                    NativeInput.MoveTo((int)Position.Value.X, (int)Position.Value.Y);
+                    await NativeInput.WaitMs(20);
+                }
                 break;
             case MacroActionType.WriteText:
-                NativeInput.TypeTextHardware(Text);
+                NativeInput.TypeTextHardware(Text, humanize, humanizeStrength, rng);
                 break;
             case MacroActionType.KeyDown when !string.IsNullOrEmpty(Text) && Enum.TryParse(Text, true, out KeyCode downKey):
                 NativeInput.SendKeyDown(downKey);
