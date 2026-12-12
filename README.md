@@ -15,13 +15,16 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
   - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.
   - **Humanize Strength (`10%–100%`):** Tune realism from **Subtle** (`10%–35%`), **Balanced** (`36%–69%`, default `50%`), to **Organic** (`70%–100%`) directly from either the **AutoColor** or **General** tab.
-- **Classic Full-Detail Drawing Engine & Anti-Spam Pacing (`v1.6`)**
-  - **DFS Connected Default:** Restores classic full-detail `DFS Connected` pixel-by-pixel tracing as the default algorithm (with optional **Fast Fill (Zig-Zag)** and **Edge Outline** modes still available in the dropdown).
+- **Lossless Short-Stroke Stitching, Wall-Clock Pacing & Live ETA (`v1.8`)**
+  - **Smart Stitch Tiny Strokes (Lossless):** Combines 8-neighbor orthogonal-first DFS, lossless same-color retrace bridging, and micro-gap stitching (`Stitch Gap (px)` `0–4`, default `2`) to merge fractured 1–20 pt fragments into smooth strokes — **5×–10× faster** with the same crisp DFS visual quality and zero blank-canvas streaks.
+  - **Wall-Clock Free Draw Pacing & Adaptive Lerp:** Subtracts active stroke draw time from the 1s Roblox *Free Draw!* rate window (keeping a safe `220 ms` post-`LeftUp` floor) and adapts cursor travel speed to hop distance so short jumps stay snappy without triggering speed warnings.
+  - **Live Estimated Draw Time (ETA):** Shows realistic estimated draw time (`~Xm Ys est.`) right after clicking **Process Image** and when previewing individual color layers.
+- **Classic Full-Detail Drawing Engine & Anti-Spam Pacing**
+  - **DFS Connected Default:** Uses full-detail `DFS Connected` pixel-by-pixel tracing as the default algorithm (with optional **Fast Fill (Zig-Zag)** and **Edge Outline** modes still available in the dropdown).
   - **Full-Detail Processing Defaults:** `WhiteThreshold = 240`, `SmoothColors = false`, and `MinChunkPixels = 1` preserve fine line art by default (all still adjustable in **AutoColor**).
-  - **Classic Smooth Inter-Stroke Lerp & 1000 ms Free Draw Bypass:** Smooth multi-step cursor travel between strokes (or curved Bezier arcs in **Humanize** mode), reliable mouse-down/up settle, and a classic **1000 ms (1s) per-stroke cooldown** when **Free Draw Rate-Limit Bypass** is enabled so Roblox *Free Draw!* never triggers `"You're making lines too fast. Please slow down."`.
   - **Interval (ticks) & Click Delay (ms):** Familiar tick-based step pacing (`10000` ticks = `1.00 ms/step`, `7500` = `0.75 ms/step`) with a live `ms/step` readout and one-click **Speed Presets** in the **General** tab:
-    - **Free Draw Classic** — `10000` ticks / `600` ms, Free Draw Bypass ON *(1000 ms/stroke safe, default)*
-    - **Free Draw 7500** — `7500` ticks / `600` ms, Free Draw Bypass ON *(1000 ms/stroke safe)*
+    - **Free Draw Classic** — `10000` ticks / `600` ms, Free Draw Bypass ON *(safe 1s/stroke wall-clock pacing, default)*
+    - **Free Draw 7500** — `7500` ticks / `600` ms, Free Draw Bypass ON *(safe 1s/stroke wall-clock pacing)*
     - **Turbo / Paint** — `2500` ticks / `50` ms, Free Draw Bypass OFF *(full speed for MS Paint, Gartic Phone, etc.)*
 - **Built-In Auto-Color Engine**
   - **Palette Swatches Mode:** Click **Pick Swatches from Screen** and click color buttons directly in your game to capture exact screen coordinates and RGB colors via Win32 `GetPixel`. Save and reload `.json` palettes anytime.
@@ -61,7 +64,7 @@ bin\Release\net8.0-windows\AizoAutoDraw.exe
 4. In the **AutoColor** tab:
    - **Clickable palette games:** Select **Palette Swatches (Click Colors)** → click **Pick Swatches from Screen** → left-click each color button → right-click to stop.
    - **Hex color box games (e.g. Roblox *Free Draw!*):** Select **K-Means Quantize (Hex / Actions)** → adjust color count → click **Quick Pick Hex Input Box** → left-click the game's Hex text box.
-5. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
+5. Click **Process Image** to preview the quantized result, check stroke counts + **estimated draw time (ETA)**, and inspect layers in the **Layers** tab.
 6. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
 
 ### Hotkeys

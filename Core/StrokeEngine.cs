@@ -46,6 +46,8 @@ public class DrawSettings
     public int MinChunkPixels { get; set; } = 1;
     public int ScanlineStep { get; set; } = 2;
     public bool FreeDrawBypass { get; set; } = true;
+    public bool SmartStitchStrokes { get; set; } = true;
+    public int MaxStitchGapPx { get; set; } = 2;
     public int ColorSwitchDelayMs { get; set; } = 250;
     public bool PauseBetweenLayers { get; set; } = false;
 }
@@ -234,11 +236,16 @@ public static class StrokeEngine
         return OrderStrokesNearestNeighbor(strokes);
     }
 
-    public static List<List<Vector2>> GenerateDfsStrokes(byte[,] sourceMask, int minChunkPixels = 1, bool edgeOnly = false)
+    public static List<List<Vector2>> GenerateDfsStrokes(
+        byte[,] mask,
+        int minChunkPixels = 1,
+        bool edgeOnly = false,
+        bool smartStitch = true,
+        int maxStitchGapPx = 2)
     {
-        int width = sourceMask.GetLength(0);
-        int height = sourceMask.GetLength(1);
-        byte[,] mask = (byte[,])sourceMask.Clone();
+        int width = mask.GetLength(0);
+        int height = mask.GetLength(1);
+        byte[,] workMask = (byte[,])mask.Clone();
 
         if (edgeOnly)
         {
@@ -246,17 +253,20 @@ public static class StrokeEngine
             for (int y = 0; y < height; y++)
             for (int x = 0; x < width; x++)
             {
-                if (mask[x, y] != 1) continue;
+                if (workMask[x, y] != 1) continue;
                 bool border = x == 0 || y == 0 || x == width - 1 || y == height - 1 ||
-                              mask[x - 1, y] == 0 || mask[x + 1, y] == 0 ||
-                              mask[x, y - 1] == 0 || mask[x, y + 1] == 0;
+                              workMask[x - 1, y] == 0 || workMask[x + 1, y] == 0 ||
+                              workMask[x, y - 1] == 0 || workMask[x, y + 1] == 0;
                 if (border) edges[x, y] = 1;
             }
-            mask = edges;
+            workMask = edges;
         }
 
+        // Orthogonal 4-neighbors first, diagonal 4-neighbors second
         int[] dx = { 1, 0, -1, 0, 1, -1, -1, 1 };
         int[] dy = { 0, 1, 0, -1, 1, 1, -1, -1 };
+        int neighborDirs = smartStitch ? 8 : 4;
+        int minKeep = Math.Max(1, minChunkPixels);
 
         // Connected component filter to drop tiny speckles first
         byte[,] visited = new byte[width, height];
@@ -266,7 +276,7 @@ public static class StrokeEngine
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
         {
-            if (mask[x, y] != 1 || visited[x, y] != 0) continue;
+            if (workMask[x, y] != 1 || visited[x, y] != 0) continue;
             var comp = new List<(int x, int y)>();
             visited[x, y] = 1;
             queue.Enqueue((x, y));
@@ -275,11 +285,11 @@ public static class StrokeEngine
             {
                 var (cx, cy) = queue.Dequeue();
                 comp.Add((cx, cy));
-                for (int d = 0; d < 8; d++)
+                for (int d = 0; d < neighborDirs; d++)
                 {
                     int nx = cx + dx[d], ny = cy + dy[d];
                     if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                    if (mask[nx, ny] == 1 && visited[nx, ny] == 0)
+                    if (workMask[nx, ny] == 1 && visited[nx, ny] == 0)
                     {
                         visited[nx, ny] = 1;
                         queue.Enqueue((nx, ny));
@@ -287,13 +297,31 @@ public static class StrokeEngine
                 }
             }
 
-            if (comp.Count >= minChunkPixels)
+            if (comp.Count >= minKeep)
+            {
                 chunks.Add(comp);
+            }
+            else
+            {
+                // Clear filtered speckles so lossless retrace never steps onto dropped pixels
+                foreach (var (px, py) in comp)
+                    workMask[px, py] = 0;
+            }
         }
 
-        // Greedy chain traversal within each chunk
+        // Greedy chain traversal within each chunk (+ lossless same-color retrace when smartStitch is enabled)
         var strokes = new List<List<Vector2>>();
         byte[,] drawn = new byte[width, height];
+
+        const int maxRetraceSteps = 36;
+        const int maxSmartStrokePts = 240;
+        int totalPixels = width * height;
+        int[]? bfsStamp = smartStitch ? new int[totalPixels] : null;
+        int[]? bfsParent = smartStitch ? new int[totalPixels] : null;
+        int[]? bfsDist = smartStitch ? new int[totalPixels] : null;
+        var bfsQueue = smartStitch ? new Queue<int>(128) : null;
+        var retraceBuf = smartStitch ? new List<int>(maxRetraceSteps + 1) : null;
+        int currentStamp = 0;
 
         foreach (var comp in chunks)
         {
@@ -308,11 +336,11 @@ public static class StrokeEngine
                 while (true)
                 {
                     bool moved = false;
-                    for (int d = 0; d < 8; d++)
+                    for (int d = 0; d < neighborDirs; d++)
                     {
                         int nx = cx + dx[d], ny = cy + dy[d];
                         if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                        if (mask[nx, ny] == 1 && drawn[nx, ny] == 0)
+                        if (workMask[nx, ny] == 1 && drawn[nx, ny] == 0)
                         {
                             drawn[nx, ny] = 1;
                             cx = nx;
@@ -322,16 +350,337 @@ public static class StrokeEngine
                             break;
                         }
                     }
-                    if (!moved) break;
+
+                    if (moved) continue;
+
+                    if (!smartStitch)
+                        break;
+
+                    // Lossless same-color retrace bridging: walk ONLY on already-painted workMask == 1 pixels
+                    int remainingBudget = maxSmartStrokePts - path.Count;
+                    if (remainingBudget < 1)
+                        break;
+
+                    int maxDepth = Math.Min(maxRetraceSteps, remainingBudget);
+                    currentStamp++;
+                    int startIdx = cy * width + cx;
+                    bfsStamp![startIdx] = currentStamp;
+                    bfsParent![startIdx] = -1;
+                    bfsDist![startIdx] = 0;
+                    bfsQueue!.Clear();
+                    bfsQueue.Enqueue(startIdx);
+
+                    int foundIdx = -1;
+                    while (bfsQueue.Count > 0)
+                    {
+                        int cur = bfsQueue.Dequeue();
+                        int dCur = bfsDist[cur];
+                        if (dCur >= maxDepth) continue;
+
+                        int ux = cur % width;
+                        int uy = cur / width;
+                        for (int d = 0; d < 8; d++)
+                        {
+                            int nx = ux + dx[d], ny = uy + dy[d];
+                            if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                            if (workMask[nx, ny] != 1) continue;
+
+                            int nIdx = ny * width + nx;
+                            if (bfsStamp[nIdx] == currentStamp) continue;
+
+                            bfsStamp[nIdx] = currentStamp;
+                            bfsParent[nIdx] = cur;
+                            bfsDist[nIdx] = dCur + 1;
+
+                            if (drawn[nx, ny] == 0)
+                            {
+                                foundIdx = nIdx;
+                                break;
+                            }
+
+                            bfsQueue.Enqueue(nIdx);
+                        }
+
+                        if (foundIdx >= 0) break;
+                    }
+
+                    if (foundIdx < 0)
+                        break;
+
+                    retraceBuf!.Clear();
+                    int trace = foundIdx;
+                    while (trace != startIdx && trace >= 0)
+                    {
+                        retraceBuf.Add(trace);
+                        trace = bfsParent[trace];
+                    }
+
+                    for (int r = retraceBuf.Count - 1; r >= 0; r--)
+                    {
+                        int idx = retraceBuf[r];
+                        int rx = idx % width;
+                        int ry = idx / width;
+                        drawn[rx, ry] = 1;
+                        path.Add(new Vector2(rx, ry));
+                    }
+
+                    cx = foundIdx % width;
+                    cy = foundIdx / width;
                 }
 
                 // Classic DFS: preserve every connected 1-px step so Roblox draws crisp continuous lines
-                if (path.Count >= Math.Min(3, Math.Max(1, minChunkPixels)))
+                int minPathLen = smartStitch ? 1 : Math.Min(3, minKeep);
+                if (path.Count >= minPathLen)
                     strokes.Add(path);
             }
         }
 
-        return OrderStrokesNearestNeighbor(strokes);
+        var ordered = OrderStrokesNearestNeighbor(strokes);
+
+        int clampedGap = smartStitch ? Math.Clamp(maxStitchGapPx, 0, 4) : 0;
+        if (smartStitch && clampedGap > 0 && ordered.Count > 1)
+        {
+            ordered = StitchTinyStrokes(ordered, clampedGap, maxSmartStrokePts);
+            ordered = OrderStrokesNearestNeighbor(ordered);
+        }
+
+        return ordered;
+    }
+
+    private static int CountBresenhamInterior(Vector2 a, Vector2 b)
+    {
+        int dx = Math.Abs((int)MathF.Round(b.X) - (int)MathF.Round(a.X));
+        int dy = Math.Abs((int)MathF.Round(b.Y) - (int)MathF.Round(a.Y));
+        return Math.Max(0, Math.Max(dx, dy) - 1);
+    }
+
+    private static List<Vector2> BuildBresenhamInterior(Vector2 a, Vector2 b)
+    {
+        int x0 = (int)MathF.Round(a.X);
+        int y0 = (int)MathF.Round(a.Y);
+        int x1 = (int)MathF.Round(b.X);
+        int y1 = (int)MathF.Round(b.Y);
+
+        var pts = new List<Vector2>();
+        int dx = Math.Abs(x1 - x0);
+        int dy = Math.Abs(y1 - y0);
+        int sx = x0 < x1 ? 1 : -1;
+        int sy = y0 < y1 ? 1 : -1;
+        int err = dx - dy;
+
+        int cx = x0, cy = y0;
+        while (cx != x1 || cy != y1)
+        {
+            int e2 = 2 * err;
+            if (e2 > -dy) { err -= dy; cx += sx; }
+            if (e2 < dx) { err += dx; cy += sy; }
+
+            if (cx == x1 && cy == y1) break;
+            pts.Add(new Vector2(cx, cy));
+        }
+
+        return pts;
+    }
+
+    private static List<Vector2> ConcatenateWithBridge(List<Vector2> first, List<Vector2> second)
+    {
+        Vector2 endA = first[^1];
+        Vector2 startB = second[0];
+        var bridge = BuildBresenhamInterior(endA, startB);
+        bool sameEndpoint = Vector2.DistanceSquared(endA, startB) < 1e-4f;
+
+        var merged = new List<Vector2>(first.Count + bridge.Count + second.Count);
+        merged.AddRange(first);
+        merged.AddRange(bridge);
+        for (int k = sameEndpoint ? 1 : 0; k < second.Count; k++)
+            merged.Add(second[k]);
+
+        return merged;
+    }
+
+    private static List<List<Vector2>> StitchTinyStrokes(
+        List<List<Vector2>> strokes,
+        int maxStitchGapPx,
+        int maxCombinedPoints = 240)
+    {
+        if (strokes.Count <= 1 || maxStitchGapPx <= 0)
+            return strokes;
+
+        const int shortStrokeLimit = 20;
+        float maxDistSq = maxStitchGapPx * (float)maxStitchGapPx + 1e-4f;
+        int cellSize = Math.Max(2, maxStitchGapPx + 1);
+
+        var work = new List<List<Vector2>>(strokes.Count);
+        foreach (var st in strokes)
+        {
+            if (st is not null && st.Count > 0)
+                work.Add(new List<Vector2>(st));
+        }
+
+        int n = work.Count;
+        if (n <= 1) return work;
+
+        var removed = new bool[n];
+        var grid = new Dictionary<(int gx, int gy), List<int>>(n * 2);
+
+        void AddToCell(Vector2 pt, int idx)
+        {
+            var key = ((int)MathF.Floor(pt.X / cellSize), (int)MathF.Floor(pt.Y / cellSize));
+            if (!grid.TryGetValue(key, out var list))
+            {
+                list = new List<int>(4);
+                grid[key] = list;
+            }
+            if (!list.Contains(idx))
+                list.Add(idx);
+        }
+
+        void RegisterEndpoints(int idx)
+        {
+            var st = work[idx];
+            AddToCell(st[0], idx);
+            if (st.Count > 1)
+                AddToCell(st[^1], idx);
+        }
+
+        for (int i = 0; i < n; i++)
+            RegisterEndpoints(i);
+
+        var visitedCand = new int[n];
+        int candStamp = 0;
+
+        bool mergedAny = true;
+        while (mergedAny)
+        {
+            mergedAny = false;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (removed[i]) continue;
+
+                while (!removed[i] && work[i].Count < maxCombinedPoints)
+                {
+                    var sA = work[i];
+                    Vector2 aStart = sA[0];
+                    Vector2 aEnd = sA[^1];
+
+                    int bestJ = -1;
+                    int bestMode = 0;
+                    float bestDistSq = float.MaxValue;
+                    int bestPartnerLen = int.MaxValue;
+
+                    candStamp++;
+
+                    void ScanAround(Vector2 anchor)
+                    {
+                        int gx = (int)MathF.Floor(anchor.X / cellSize);
+                        int gy = (int)MathF.Floor(anchor.Y / cellSize);
+
+                        for (int oy = -1; oy <= 1; oy++)
+                        for (int ox = -1; ox <= 1; ox++)
+                        {
+                            if (!grid.TryGetValue((gx + ox, gy + oy), out var bucket))
+                                continue;
+
+                            for (int b = 0; b < bucket.Count; b++)
+                            {
+                                int j = bucket[b];
+                                if (j == i || removed[j] || visitedCand[j] == candStamp)
+                                    continue;
+                                visitedCand[j] = candStamp;
+
+                                var sB = work[j];
+                                if (sA.Count > shortStrokeLimit && sB.Count > shortStrokeLimit)
+                                    continue;
+                                if (sA.Count + sB.Count > maxCombinedPoints + 1)
+                                    continue;
+
+                                Vector2 bStart = sB[0];
+                                Vector2 bEnd = sB[^1];
+
+                                float d0 = Vector2.DistanceSquared(aEnd, bStart);
+                                float d1 = Vector2.DistanceSquared(aEnd, bEnd);
+                                float d2 = Vector2.DistanceSquared(bEnd, aStart);
+                                float d3 = Vector2.DistanceSquared(aStart, bStart);
+
+                                float dMin = d0;
+                                int mode = 0;
+                                if (d1 < dMin) { dMin = d1; mode = 1; }
+                                if (d2 < dMin) { dMin = d2; mode = 2; }
+                                if (d3 < dMin) { dMin = d3; mode = 3; }
+
+                                if (dMin > maxDistSq)
+                                    continue;
+
+                                var (pFrom, pTo) = mode switch
+                                {
+                                    0 => (aEnd, bStart),
+                                    1 => (aEnd, bEnd),
+                                    2 => (bEnd, aStart),
+                                    _ => (aStart, bStart)
+                                };
+                                int bridgeCount = CountBresenhamInterior(pFrom, pTo);
+                                int dupAdj = dMin < 1e-4f ? 1 : 0;
+                                if (sA.Count + sB.Count + bridgeCount - dupAdj > maxCombinedPoints)
+                                    continue;
+
+                                if (dMin < bestDistSq - 1e-4f ||
+                                    (MathF.Abs(dMin - bestDistSq) <= 1e-4f &&
+                                     (sB.Count < bestPartnerLen || (sB.Count == bestPartnerLen && j < bestJ))))
+                                {
+                                    bestDistSq = dMin;
+                                    bestJ = j;
+                                    bestMode = mode;
+                                    bestPartnerLen = sB.Count;
+                                }
+                            }
+                        }
+                    }
+
+                    ScanAround(aStart);
+                    if (sA.Count > 1)
+                        ScanAround(aEnd);
+
+                    if (bestJ < 0)
+                        break;
+
+                    var sBChosen = work[bestJ];
+                    List<Vector2> merged;
+                    if (bestMode == 0)
+                    {
+                        merged = ConcatenateWithBridge(sA, sBChosen);
+                    }
+                    else if (bestMode == 1)
+                    {
+                        sBChosen.Reverse();
+                        merged = ConcatenateWithBridge(sA, sBChosen);
+                    }
+                    else if (bestMode == 2)
+                    {
+                        merged = ConcatenateWithBridge(sBChosen, sA);
+                    }
+                    else
+                    {
+                        sA.Reverse();
+                        merged = ConcatenateWithBridge(sA, sBChosen);
+                    }
+
+                    work[i] = merged;
+                    removed[bestJ] = true;
+                    RegisterEndpoints(i);
+                    mergedAny = true;
+                }
+            }
+        }
+
+        var result = new List<List<Vector2>>(n);
+        for (int i = 0; i < n; i++)
+        {
+            if (!removed[i])
+                result.Add(work[i]);
+        }
+
+        return result;
     }
 
     public static List<List<Vector2>> BuildStrokes(
@@ -342,14 +691,16 @@ public static class StrokeEngine
         int scanlineStep,
         DrawMode mode = DrawMode.Bot,
         double humanizeStrength = 0.5,
-        Random? rng = null)
+        Random? rng = null,
+        bool smartStitch = true,
+        int maxStitchGapPx = 2)
     {
         byte[,] mask = ScanMask(maskBitmap, isColorMask);
         var strokes = algo switch
         {
             DrawAlgorithm.FastFillZigZag => GenerateScanlineStrokes(mask, scanlineStep, minChunkPixels),
-            DrawAlgorithm.EdgeOutline => GenerateDfsStrokes(mask, minChunkPixels, edgeOnly: true),
-            _ => GenerateDfsStrokes(mask, minChunkPixels, edgeOnly: false)
+            DrawAlgorithm.EdgeOutline => GenerateDfsStrokes(mask, minChunkPixels, edgeOnly: true, smartStitch: smartStitch, maxStitchGapPx: maxStitchGapPx),
+            _ => GenerateDfsStrokes(mask, minChunkPixels, edgeOnly: false, smartStitch: smartStitch, maxStitchGapPx: maxStitchGapPx)
         };
 
         if (mode == DrawMode.Humanize)
@@ -365,7 +716,9 @@ public static class StrokeEngine
         int minChunkPixels,
         int scanlineStep,
         DrawMode mode = DrawMode.Bot,
-        double humanizeStrength = 0.5) =>
+        double humanizeStrength = 0.5,
+        bool smartStitch = true,
+        int maxStitchGapPx = 2) =>
         BuildStrokes(
             maskBitmap,
             isColorMask,
@@ -374,7 +727,109 @@ public static class StrokeEngine
             scanlineStep,
             mode,
             humanizeStrength,
-            mode == DrawMode.Humanize ? new Random(42) : null).Count;
+            mode == DrawMode.Humanize ? new Random(42) : null,
+            smartStitch,
+            maxStitchGapPx).Count;
+
+    public static TimeSpan EstimateDrawDuration(
+        IEnumerable<int> strokePointCounts,
+        DrawSettings settings,
+        int layerCount = 1)
+    {
+        if (strokePointCounts is null)
+            return TimeSpan.Zero;
+
+        settings ??= new DrawSettings();
+        bool isHumanize = settings.Mode == DrawMode.Humanize;
+        double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+        double baseStepMs = Math.Max(1000L, settings.IntervalTicks) / (double)TimeSpan.TicksPerMillisecond;
+        double avgStepMs = isHumanize ? baseStepMs * (1.18 + 0.22 * strength) : baseStepMs;
+
+        // Expand strokes > 250 pts when FreeDrawBypass is active to mirror EnforceFreeDrawMaxStrokeLength
+        var effectiveCounts = new List<int>();
+        foreach (int rawPts in strokePointCounts)
+        {
+            if (rawPts <= 0) continue;
+            if (settings.FreeDrawBypass && rawPts > 250)
+            {
+                int rem = rawPts;
+                while (rem > 250)
+                {
+                    int take = (rem <= 499 && (rem - 249) < 30) ? (rem + 1) / 2 : 250;
+                    effectiveCounts.Add(take);
+                    rem -= (take - 1);
+                }
+                if (rem > 0)
+                    effectiveCounts.Add(rem);
+            }
+            else
+            {
+                effectiveCounts.Add(rawPts);
+            }
+        }
+
+        int totalStrokes = effectiveCounts.Count;
+        if (totalStrokes == 0)
+            return TimeSpan.Zero;
+
+        // Typical adaptive lerp (~40 ms) + mouse-down/wake/mouse-up settle (~77 ms)
+        double fixedPerStrokeMs = isHumanize ? 125.0 : 117.0;
+        double avgHumanCooldownJitterMs = isHumanize ? 0.5 * (45.0 + 75.0 * strength) : 0.0;
+        double amortizedMicroPauseMs = isHumanize ? (90.0 / 16.0) : 0.0;
+
+        double totalMs = 240.0; // Initial startup + focus window settle
+        int layers = Math.Max(1, layerCount);
+        if (layers > 1)
+        {
+            double perLayerSwitchMs = Math.Max(50, settings.ColorSwitchDelayMs) + 360.0;
+            totalMs += layers * perLayerSwitchMs;
+        }
+
+        for (int i = 0; i < totalStrokes; i++)
+        {
+            int pts = effectiveCounts[i];
+            double strokeElapsedMs = fixedPerStrokeMs + pts * avgStepMs;
+            totalMs += strokeElapsedMs;
+
+            if (i + 1 < totalStrokes)
+            {
+                if (settings.FreeDrawBypass)
+                {
+                    int targetPeriodMs = Math.Max(Math.Max(0, settings.ClickDelayMs), 1000);
+                    if ((i + 1) % 10 == 0 && pts < 25)
+                        targetPeriodMs += 150;
+
+                    double cooldownMs = Math.Max(220.0, targetPeriodMs - strokeElapsedMs);
+                    totalMs += cooldownMs + avgHumanCooldownJitterMs + amortizedMicroPauseMs;
+                }
+                else
+                {
+                    double baseCd = Math.Max(0, settings.ClickDelayMs);
+                    double cd = isHumanize ? baseCd * (0.975 + 0.10 * strength) : baseCd;
+                    totalMs += cd + amortizedMicroPauseMs;
+                }
+            }
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Max(0.0, totalMs));
+    }
+
+    public static string FormatDuration(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero)
+            return "0s";
+
+        int totalSeconds = Math.Max(1, (int)Math.Round(duration.TotalSeconds));
+        int hours = totalSeconds / 3600;
+        int minutes = (totalSeconds % 3600) / 60;
+        int seconds = totalSeconds % 60;
+
+        if (hours > 0)
+            return minutes > 0 ? $"{hours}h {minutes}m" : $"{hours}h";
+        if (minutes > 0)
+            return seconds > 0 ? $"{minutes}m {seconds}s" : $"{minutes}m";
+        return $"{seconds}s";
+    }
 
     public static List<Vector2> BuildHumanizedArc(
         Vector2 from,
@@ -714,23 +1169,29 @@ public static class StrokeEngine
             return Math.Max(0, (int)Math.Round(jittered));
         }
 
-        // Classic 1000 ms Roblox Free Draw bypass:
-        // Enforce a full >= 1000 ms minimum cooldown per stroke (or ClickDelayMs if higher)
-        // so consecutive line commits never trigger "You're making lines too fast. Please slow down."
-        int classicFloor = Math.Max(baseCooldown, 1000);
+        // Wall-clock Free Draw rate pacing:
+        // Maintain the safe classic <= 1 line/sec submission period (targetPeriodMs >= 1000 ms)
+        // by deducting time already spent drawing this stroke, while keeping a safe >= 220 ms
+        // post-LeftUp floor so Roblox cleanly commits every stroke before the next begins.
+        const int minPostUpFloorMs = 220;
+        int targetPeriodMs = Math.Max(baseCooldown, 1000);
 
-        // Extra gentle breather every 10 strokes if a burst of very short strokes occurred
-        if (strokeIndex >= 0 && (strokeIndex + 1) % 10 == 0 && (strokeElapsedMs < 200.0 || strokePointCount < 25))
+        // Gentle rolling-bucket breather every 10th tiny stroke
+        if (strokeIndex >= 0 && (strokeIndex + 1) % 10 == 0 && strokePointCount < 25)
         {
-            classicFloor += 150;
+            targetPeriodMs += 150;
         }
 
-        if (!isHumanize)
-            return classicFloor;
+        double elapsed = Math.Max(0.0, strokeElapsedMs);
+        int remainingMs = (int)Math.Ceiling(targetPeriodMs - elapsed);
+        int effectiveCooldown = Math.Max(minPostUpFloorMs, remainingMs);
 
-        // Humanize mode adds light positive jitter strictly at or above the 1000 ms floor
-        double extraJitter = rand!.NextDouble() * (60.0 + 90.0 * strength);
-        return classicFloor + (int)Math.Round(extraJitter);
+        if (!isHumanize)
+            return effectiveCooldown;
+
+        // Humanize mode adds light positive jitter strictly at or above the safe wall-clock floor
+        double extraJitter = rand!.NextDouble() * (45.0 + 75.0 * strength);
+        return effectiveCooldown + (int)Math.Round(extraJitter);
     }
 
     public static List<List<Vector2>> EnforceFreeDrawMaxStrokeLength(
@@ -895,7 +1356,9 @@ public static class StrokeEngine
                 settings.ScanlineStep,
                 settings.Mode,
                 strength,
-                rng);
+                rng,
+                settings.SmartStitchStrokes,
+                Math.Clamp(settings.MaxStitchGapPx, 0, 4));
 
             if (settings.FreeDrawBypass)
                 strokes = EnforceFreeDrawMaxStrokeLength(strokes, maxPointsPerStroke: 250);
@@ -943,8 +1406,9 @@ public static class StrokeEngine
 
                         if (isHumanize)
                         {
+                            float dist = Vector2.Distance(curPos, targetPos);
                             var arc = BuildHumanizedArc(curPos, targetPos, strength, rng);
-                            int subSteps = Vector2.Distance(curPos, targetPos) >= 15f ? 3 : 1;
+                            int subSteps = dist < 25f ? 1 : (dist < 100f ? 2 : 3);
                             int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
                             int microIdx = 0;
 
@@ -961,7 +1425,7 @@ public static class StrokeEngine
                                     NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
                                     double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
                                     double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
-                                    long arcTick = (long)Math.Round((24_000.0 + 12_000.0 * edge) * (0.88 + rng!.NextDouble() * 0.24));
+                                    long arcTick = (long)Math.Round((17_000.0 + 9_000.0 * edge) * (0.88 + rng!.NextDouble() * 0.24));
                                     await NativeInput.WaitTicks(arcTick);
                                     microIdx++;
                                 }
@@ -982,18 +1446,18 @@ public static class StrokeEngine
                         }
                         else
                         {
-                            // Classic smooth multi-step lerp (~80-100 micro-steps for non-trivial jumps, ~160-200 ms)
+                            // Adaptive smooth lerp: short 5-40 px hops take ~15-50 ms, long hops glide smoothly (~60-135 ms)
                             float dist = Vector2.Distance(curPos, targetPos);
-                            int lerpSteps = dist < 10f
-                                ? Math.Max(4, (int)MathF.Ceiling(dist))
-                                : Math.Clamp((int)MathF.Round(70f + dist * 0.15f), 80, 100);
+                            int lerpSteps = dist < 2f
+                                ? 2
+                                : Math.Clamp((int)MathF.Round(5f + dist * 0.55f), 8, 75);
 
                             for (int i = 1; i <= lerpSteps; i++)
                             {
                                 if (_haltRequested) break;
                                 var pt = Vector2.Lerp(curPos, targetPos, i / (float)lerpSteps);
                                 NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
-                                await NativeInput.WaitTicks(20_000L);
+                                await NativeInput.WaitTicks(18_000L);
                             }
 
                             if (_haltRequested) break;

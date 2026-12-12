@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.7" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.8" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -527,8 +527,8 @@
                    ToolTip.Tip="General tab: Configure Bot/Humanize mode, draw algorithm, tick speed, Click Delay, presets, and B&amp;W mode.">
             <ScrollViewer Padding="4,8">
               <StackPanel Spacing="8">
-                <Border Classes="Card" Padding="10,8">
-                  <StackPanel Spacing="6">
+                <Border Classes="Card" Padding="10,7">
+                  <StackPanel Spacing="5">
                     <TextBlock Text="Drawing Engine" FontWeight="SemiBold" FontSize="12.5"/>
                     <StackPanel Spacing="4">
                       <TextBlock Classes="Muted" Text="Drawing Mode"/>
@@ -569,6 +569,19 @@
                       </ComboBox>
                       <TextBlock Classes="SubHint" Text="DFS traces full-detail lines (classic default)"/>
                     </StackPanel>
+                    <StackPanel Spacing="4">
+                      <CheckBox Name="SmartStitchCheck" IsChecked="True" FontSize="12"
+                                Content="Smart Stitch Tiny Strokes (Lossless)"
+                                ToolTip.Tip="Combines fractured DFS branches via same-color retrace and stitches tiny 1-20 pt strokes across micro-gaps — 5x-10x faster with the same drawing quality."/>
+                      <Grid Name="StitchGapRow" ColumnDefinitions="Auto,6,40,8,*" Margin="20,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Grid.Column="0" Classes="Muted" Text="Stitch Gap (px)" VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="2" Name="StitchGapInput" Text="2" MinHeight="24" Padding="4,2"
+                                 FontSize="11.5" HorizontalContentAlignment="Center" VerticalAlignment="Center"
+                                 ToolTip.Tip="Max micro-gap (0-4 px) for stitching tiny 1-20 pt strokes of the same color. 0 = pixel-exact retrace only; 2 = ideal brush-overlap merge (no blank-canvas streaks)."/>
+                        <TextBlock Grid.Column="4" Classes="SubHint" VerticalAlignment="Center"
+                                   Text="0 = exact · 2 = brush overlap"/>
+                      </Grid>
+                    </StackPanel>
                     <Grid ColumnDefinitions="*,8,*">
                       <StackPanel Grid.Column="0" Spacing="2">
                         <TextBlock Classes="Muted" Text="Interval (ticks)"/>
@@ -580,7 +593,7 @@
                       <StackPanel Grid.Column="2" Spacing="2">
                         <TextBlock Classes="Muted" Text="Click Delay (ms)"/>
                         <TextBox Name="ClickDelayInput" Text="600" HorizontalContentAlignment="Center"
-                                 ToolTip.Tip="Click Delay (ms): Pause between strokes (Free Draw Bypass enforces classic 1000 ms/stroke when checked; lower when unchecked)."/>
+                                 ToolTip.Tip="Click Delay (ms): Pause between strokes (Free Draw Bypass enforces safe 1s/stroke wall-clock pacing when checked; lower when unchecked)."/>
                         <TextBlock Classes="Muted" FontSize="10.5" Text="Line cooldown (1s w/ Bypass)"/>
                       </StackPanel>
                     </Grid>
@@ -589,10 +602,10 @@
                       <Grid ColumnDefinitions="*,5,*,5,*">
                         <Button Name="PresetFreeDrawClassicBtn" Grid.Column="0"
                                 Classes="PresetBtn PresetActive" Content="Free Draw Classic"
-                                ToolTip.Tip="Free Draw Classic: 10000 ticks (1.00 ms/step), 600 ms Click Delay, Bypass ON (classic 1000 ms/stroke safe)."/>
+                                ToolTip.Tip="Free Draw Classic: 10000 ticks (1.00 ms/step), 600 ms Click Delay, Bypass ON (safe 1s/stroke wall-clock pacing)."/>
                         <Button Name="PresetFreeDraw7500Btn" Grid.Column="2"
                                 Classes="PresetBtn" Content="Free Draw 7500"
-                                ToolTip.Tip="Free Draw 7500: 7500 ticks (0.75 ms/step), 600 ms Click Delay, Bypass ON (classic 1000 ms/stroke safe)."/>
+                                ToolTip.Tip="Free Draw 7500: 7500 ticks (0.75 ms/step), 600 ms Click Delay, Bypass ON (safe 1s/stroke wall-clock pacing)."/>
                         <Button Name="PresetTurboPaintBtn" Grid.Column="4"
                                 Classes="PresetBtn" Content="Turbo / Paint"
                                 ToolTip.Tip="Turbo / Paint: 2500 ticks (0.25 ms/step), 50 ms Click Delay, Bypass OFF. Max speed for MS Paint &amp; Gartic Phone."/>
@@ -600,7 +613,7 @@
                     </StackPanel>
                     <CheckBox Name="FreeDrawBypassCheck" IsChecked="True" FontSize="12"
                               Content="Free Draw Rate-Limit Bypass"
-                              ToolTip.Tip="Enforce classic 1000 ms (1s) per-stroke cooldown and max stroke length so Roblox Free Draw never spams speed warnings."/>
+                              ToolTip.Tip="Enforce safe 1s/stroke wall-clock pacing and max stroke length so Roblox Free Draw never spams speed warnings."/>
                   </StackPanel>
                 </Border>
 

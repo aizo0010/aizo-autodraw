@@ -163,6 +163,7 @@ public partial class MainWindow : Window
         };
         ClickDelayInput.TextChanged += (_, _) => UpdatePresetSelection();
         FreeDrawBypassCheck.IsCheckedChanged += (_, _) => UpdatePresetSelection();
+        SmartStitchCheck.IsCheckedChanged += (_, _) => UpdateSmartStitchState();
 
         PresetFreeDrawClassicBtn.Click += (_, _) =>
             ApplySpeedPreset(10000L, 600, freeDrawBypass: true, "Free Draw Classic");
@@ -213,6 +214,7 @@ public partial class MainWindow : Window
 
         ApplyHumanizeStrength(50);
         ApplyDrawMode(DrawMode.Bot, announce: false);
+        UpdateSmartStitchState();
         UpdateIntervalMsHint();
         UpdatePresetSelection();
         UpdateModeVisibility();
@@ -427,6 +429,14 @@ public partial class MainWindow : Window
         {
             _syncingDrawModeControls = false;
         }
+    }
+
+    private void UpdateSmartStitchState()
+    {
+        if (StitchGapInput is null || StitchGapRow is null || SmartStitchCheck is null) return;
+        bool enabled = SmartStitchCheck.IsChecked == true;
+        StitchGapInput.IsEnabled = enabled;
+        StitchGapRow.Opacity = enabled ? 1.0 : 0.45;
     }
 
     private void UpdateIntervalMsHint()
@@ -935,6 +945,8 @@ public partial class MainWindow : Window
         int minPx = int.TryParse(MinSpeckleInput.Text, out var m) ? Math.Clamp(m, 1, 5000) : 1;
         int scanStep = int.TryParse(ScanlineStepInput.Text, out var sc) ? Math.Clamp(sc, 1, 6) : 2;
         int switchMs = int.TryParse(SwitchDelayInput.Text, out var sw) ? Math.Clamp(sw, 50, 5000) : 250;
+        int stitchGapPx = int.TryParse(StitchGapInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sg)
+            ? Math.Clamp(sg, 0, 4) : 2;
 
         return new DrawSettings
         {
@@ -946,6 +958,8 @@ public partial class MainWindow : Window
             MinChunkPixels = minPx,
             ScanlineStep = scanStep,
             FreeDrawBypass = FreeDrawBypassCheck.IsChecked == true,
+            SmartStitchStrokes = SmartStitchCheck.IsChecked == true,
+            MaxStitchGapPx = stitchGapPx,
             ColorSwitchDelayMs = switchMs,
             PauseBetweenLayers = PauseBetweenLayersCheck.IsChecked == true
         };
@@ -995,11 +1009,27 @@ public partial class MainWindow : Window
 
             _autoColorResult = ColorEngine.GenerateColorLayers(_resizedBitmap, opts);
             int totalStrokes = 0;
+            var allStrokePointCounts = new List<int>();
             foreach (var layer in _autoColorResult.Layers)
             {
-                layer.StrokeCount = StrokeEngine.EstimateStrokeCount(
-                    layer.MaskBitmap, isColorMask: true, drawSettings.Algorithm, drawSettings.MinChunkPixels, drawSettings.ScanlineStep);
-                totalStrokes += layer.StrokeCount;
+                var layerStrokes = StrokeEngine.BuildStrokes(
+                    layer.MaskBitmap,
+                    isColorMask: true,
+                    drawSettings.Algorithm,
+                    drawSettings.MinChunkPixels,
+                    drawSettings.ScanlineStep,
+                    drawSettings.Mode,
+                    drawSettings.HumanizeStrength,
+                    null,
+                    drawSettings.SmartStitchStrokes,
+                    drawSettings.MaxStitchGapPx);
+                if (drawSettings.FreeDrawBypass)
+                    layerStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(layerStrokes);
+
+                layer.StrokeCount = layerStrokes.Count;
+                totalStrokes += layerStrokes.Count;
+                foreach (var st in layerStrokes)
+                    allStrokePointCounts.Add(st.Count);
                 ColorLayers.Add(layer);
             }
 
@@ -1014,7 +1044,9 @@ public partial class MainWindow : Window
                 }
                 return false;
             }
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes ({totalPx:N0} px).");
+            string etaText = StrokeEngine.FormatDuration(
+                StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count));
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px).");
             return true;
         }
         else
@@ -1028,9 +1060,23 @@ public partial class MainWindow : Window
                 outlineOnly: BwOutlineCheck.IsChecked == true);
 
             UpdateDisplayedBitmap(_monoProcessedBitmap);
-            int strokes = StrokeEngine.EstimateStrokeCount(
-                _monoProcessedBitmap, isColorMask: false, drawSettings.Algorithm, Math.Max(1, drawSettings.MinChunkPixels / 2), drawSettings.ScanlineStep);
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · B&W]: {strokes:N0} strokes.");
+            var monoStrokes = StrokeEngine.BuildStrokes(
+                _monoProcessedBitmap,
+                isColorMask: false,
+                drawSettings.Algorithm,
+                Math.Max(1, drawSettings.MinChunkPixels / 2),
+                drawSettings.ScanlineStep,
+                drawSettings.Mode,
+                drawSettings.HumanizeStrength,
+                null,
+                drawSettings.SmartStitchStrokes,
+                drawSettings.MaxStitchGapPx);
+            if (drawSettings.FreeDrawBypass)
+                monoStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(monoStrokes);
+
+            string monoEta = StrokeEngine.FormatDuration(
+                StrokeEngine.EstimateDrawDuration(monoStrokes.Select(st => st.Count), drawSettings, 1));
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · B&W]: {monoStrokes.Count:N0} strokes (~{monoEta} est.).");
             return true;
         }
     }
@@ -1039,7 +1085,23 @@ public partial class MainWindow : Window
     {
         if (layer?.MaskBitmap is null) return;
         UpdateDisplayedBitmap(layer.MaskBitmap);
-        SetStatus($"Previewing {layer.DisplayText}");
+        var drawSettings = ReadDrawSettings();
+        var layerStrokes = StrokeEngine.BuildStrokes(
+            layer.MaskBitmap,
+            isColorMask: true,
+            drawSettings.Algorithm,
+            drawSettings.MinChunkPixels,
+            drawSettings.ScanlineStep,
+            drawSettings.Mode,
+            drawSettings.HumanizeStrength,
+            null,
+            drawSettings.SmartStitchStrokes,
+            drawSettings.MaxStitchGapPx);
+        if (drawSettings.FreeDrawBypass)
+            layerStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(layerStrokes);
+        string etaText = StrokeEngine.FormatDuration(
+            StrokeEngine.EstimateDrawDuration(layerStrokes.Select(st => st.Count), drawSettings, 1));
+        SetStatus($"Previewing {layer.DisplayText} (~{etaText} est.)");
     }
 
     private void ShowFullPreview()
