@@ -143,6 +143,22 @@ public partial class MainWindow : Window
         GeneralHumanizeSlider.ValueChanged += (_, _) =>
             ApplyHumanizeStrength((int)Math.Round(GeneralHumanizeSlider.Value));
 
+        // Timing controls (Interval ticks / Click Delay ms) & Speed Presets
+        IntervalTicksInput.TextChanged += (_, _) =>
+        {
+            UpdateIntervalMsHint();
+            UpdatePresetSelection();
+        };
+        ClickDelayInput.TextChanged += (_, _) => UpdatePresetSelection();
+        FreeDrawBypassCheck.IsCheckedChanged += (_, _) => UpdatePresetSelection();
+
+        PresetFreeDrawSafeBtn.Click += (_, _) =>
+            ApplySpeedPreset(10000L, 600, freeDrawBypass: true, "Free Draw Safe");
+        PresetFreeDrawFastBtn.Click += (_, _) =>
+            ApplySpeedPreset(7500L, 550, freeDrawBypass: true, "Free Draw Fast");
+        PresetTurboPaintBtn.Click += (_, _) =>
+            ApplySpeedPreset(2500L, 50, freeDrawBypass: false, "Turbo / Paint");
+
         // Auto-Color controls
         AutoColorModeCombo.SelectionChanged += (_, _) => UpdateModeVisibility();
         QuantizeSlider.ValueChanged += (_, _) =>
@@ -184,6 +200,8 @@ public partial class MainWindow : Window
 
         ApplyHumanizeStrength(50);
         ApplyDrawMode(DrawMode.Bot, announce: false);
+        UpdateIntervalMsHint();
+        UpdatePresetSelection();
         UpdateModeVisibility();
         LoadLastPalette();
         NativeInput.Start();
@@ -267,6 +285,48 @@ public partial class MainWindow : Window
         {
             _syncingDrawModeControls = false;
         }
+    }
+
+    private void UpdateIntervalMsHint()
+    {
+        if (IntervalMsHintText is null || IntervalTicksInput is null) return;
+        string raw = (IntervalTicksInput.Text ?? string.Empty).Trim();
+        if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long ticks) && ticks > 0)
+        {
+            long clamped = Math.Clamp(ticks, 1000L, 500000L);
+            double ms = clamped / 10000.0;
+            IntervalMsHintText.Text = $"{ms.ToString("0.00", CultureInfo.InvariantCulture)} ms/step";
+        }
+        else
+        {
+            IntervalMsHintText.Text = "1.00 ms/step (default)";
+        }
+    }
+
+    private void UpdatePresetSelection()
+    {
+        if (PresetFreeDrawSafeBtn is null || PresetFreeDrawFastBtn is null || PresetTurboPaintBtn is null)
+            return;
+
+        bool hasTicks = long.TryParse(IntervalTicksInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ticks);
+        bool hasDelay = int.TryParse(ClickDelayInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int delay);
+        bool bypass = FreeDrawBypassCheck.IsChecked == true;
+
+        PresetFreeDrawSafeBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 10000L && delay == 600 && bypass);
+        PresetFreeDrawFastBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 7500L && delay == 550 && bypass);
+        PresetTurboPaintBtn.Classes.Set("PresetActive", hasTicks && hasDelay && ticks == 2500L && delay == 50 && !bypass);
+    }
+
+    private void ApplySpeedPreset(long intervalTicks, int clickDelayMs, bool freeDrawBypass, string label)
+    {
+        IntervalTicksInput.Text = intervalTicks.ToString(CultureInfo.InvariantCulture);
+        ClickDelayInput.Text = clickDelayMs.ToString(CultureInfo.InvariantCulture);
+        FreeDrawBypassCheck.IsChecked = freeDrawBypass;
+        UpdateIntervalMsHint();
+        UpdatePresetSelection();
+
+        string bypassState = freeDrawBypass ? "ON" : "OFF";
+        SetStatus($"Preset: {label} ({intervalTicks} ticks / {clickDelayMs} ms, Free Draw Bypass {bypassState}).");
     }
 
     private void UpdateModeVisibility()
@@ -697,9 +757,10 @@ public partial class MainWindow : Window
     // Processing & Drawing
     private DrawSettings ReadDrawSettings()
     {
-        double stepMs = double.TryParse(StepDelayInput.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var s)
-            ? Math.Clamp(s, 0.1, 50.0) : 0.8;
-        int gapMs = int.TryParse(StrokeGapInput.Text, out var g) ? Math.Clamp(g, 0, 1000) : 30;
+        long intervalTicks = long.TryParse(IntervalTicksInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var t)
+            ? Math.Clamp(t, 1000L, 500000L) : 10000L;
+        int clickDelayMs = int.TryParse(ClickDelayInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d)
+            ? Math.Clamp(d, 0, 5000) : 600;
         int minPx = int.TryParse(MinSpeckleInput.Text, out var m) ? Math.Clamp(m, 1, 5000) : 12;
         int scanStep = int.TryParse(ScanlineStepInput.Text, out var sc) ? Math.Clamp(sc, 1, 6) : 2;
         int switchMs = int.TryParse(SwitchDelayInput.Text, out var sw) ? Math.Clamp(sw, 50, 5000) : 250;
@@ -709,8 +770,8 @@ public partial class MainWindow : Window
             Algorithm = (DrawAlgorithm)Math.Clamp(AlgorithmCombo.SelectedIndex, 0, 2),
             Mode = _drawMode,
             HumanizeStrength = Math.Clamp(_humanizeStrengthPct / 100.0, 0.1, 1.0),
-            StepDelayMs = stepMs,
-            StrokeGapMs = gapMs,
+            IntervalTicks = intervalTicks,
+            ClickDelayMs = clickDelayMs,
             MinChunkPixels = minPx,
             ScanlineStep = scanStep,
             FreeDrawBypass = FreeDrawBypassCheck.IsChecked == true,

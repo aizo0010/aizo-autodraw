@@ -15,6 +15,13 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
   - **Humanize Mode:** Draws with natural curved Bezier travel arcs, subtle organic hand wobble, non-robotic stroke ordering, and smooth human acceleration/deceleration pacing while still staying fast.
   - **Humanize Strength (`10%–100%`):** Tune realism from **Subtle** (`10%–35%`), **Balanced** (`36%–69%`, default `50%`), to **Organic** (`70%–100%`) directly from either the **AutoColor** or **General** tab.
+- **Timing Controls & Anti-Spam Speed Presets (`v1.4`)**
+  - **Interval (ticks):** Familiar tick-based step pacing (`10000` ticks = `1.00 ms/step`, `7500` = `0.75 ms/step`) with a live `ms/step` readout.
+  - **Click Delay (ms):** Line-to-line cooldown (default `600 ms`) with **Free Draw Rate-Limit Bypass** protection that enforces safe stroke spacing and per-stroke length caps so Roblox *Free Draw!* never spams `"You're making lines too fast. Please slow down."` in either **Bot** or **Humanize** mode.
+  - **One-Click Speed Presets (General tab):**
+    - **Free Draw Safe** — `10000` ticks / `600` ms, Free Draw Bypass ON *(default)*
+    - **Free Draw Fast** — `7500` ticks / `550` ms, Free Draw Bypass ON
+    - **Turbo / Paint** — `2500` ticks / `50` ms, Free Draw Bypass OFF *(full speed for MS Paint, Gartic Phone, etc.)*
 - **Built-In Auto-Color Engine**
   - **Palette Swatches Mode:** Click **Pick Swatches from Screen** and click color buttons directly in your game to capture exact screen coordinates and RGB colors via Win32 `GetPixel`. Save and reload `.json` palettes anytime.
   - **K-Means++ Quantize + Hex Macro Mode:** Quantizes any image into `2–64` optimal colors using perceptual Redmean color distance, with a one-click **Quick Pick Hex Input Box** button that builds a reliable color-switching macro.
@@ -51,11 +58,12 @@ bin\Release\net8.0-windows\AizoAutoDraw.exe
 
 1. Click **Open** (or press `Ctrl+V`) to load an image and resize it to fit your target canvas.
 2. Choose your **Drawing Mode** (**Bot** for fast deterministic strokes, or **Humanize** for natural curved strokes & human pacing — adjust **Humanize Strength** between `10%` and `100%` if using Humanize). The selector is synchronized across both the **AutoColor** and **General** tabs.
-3. In the **AutoColor** tab:
+3. *(Optional)* In the **General** tab, pick a **Speed Preset** (**Free Draw Safe** `10000 / 600`, **Free Draw Fast** `7500 / 550`, or **Turbo / Paint** `2500 / 50`) or fine-tune **Interval (ticks)** and **Click Delay (ms)** directly.
+4. In the **AutoColor** tab:
    - **Clickable palette games:** Select **Palette Swatches (Click Colors)** → click **Pick Swatches from Screen** → left-click each color button → right-click to stop.
    - **Hex color box games (e.g. Roblox *Free Draw!*):** Select **K-Means Quantize (Hex / Actions)** → adjust color count → click **Quick Pick Hex Input Box** → left-click the game's Hex text box.
-4. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
-5. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
+5. Click **Process Image** to preview the quantized result and check stroke counts in the **Layers** tab.
+6. Click **Begin Drawing**, drag the transparent alignment overlay over your canvas, and press **Left Shift** to start.
 
 ### Hotkeys
 

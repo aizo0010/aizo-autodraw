@@ -62,6 +62,46 @@
       <Setter Property="BorderBrush" Value="#60A5FA" />
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
+    <Style Selector="Button.PresetBtn">
+      <Setter Property="Background" Value="#0E0E12" />
+      <Setter Property="Foreground" Value="#D4D4D8" />
+      <Setter Property="BorderBrush" Value="#25252C" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="3,5" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.PresetBtn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1B1B22" />
+      <Setter Property="BorderBrush" Value="#3B3B46" />
+      <Setter Property="Foreground" Value="#FAFAFA" />
+    </Style>
+    <Style Selector="Button.PresetBtn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#14141A" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.PresetBtn.PresetActive">
+      <Setter Property="Background" Value="#14233C" />
+      <Setter Property="Foreground" Value="#BFDBFE" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.PresetBtn.PresetActive:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1B3054" />
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.PresetBtn.PresetActive:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#122038" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
   </Window.Styles>
 
   <Grid RowDefinitions="40,*">
@@ -75,7 +115,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v1.3" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v1.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -397,8 +437,8 @@
           <TabItem Header="General">
             <ScrollViewer Padding="4,8">
               <StackPanel Spacing="8">
-                <Border Classes="Card">
-                  <StackPanel Spacing="8">
+                <Border Classes="Card" Padding="10,8">
+                  <StackPanel Spacing="6">
                     <TextBlock Text="Drawing Engine" FontWeight="SemiBold" FontSize="12.5"/>
                     <StackPanel Spacing="4">
                       <TextBlock Classes="Muted" Text="Drawing Mode"/>
@@ -435,15 +475,34 @@
                       </ComboBox>
                     </StackPanel>
                     <Grid ColumnDefinitions="*,8,*">
-                      <StackPanel Grid.Column="0" Spacing="3">
-                        <TextBlock Classes="Muted" Text="Step Delay (ms)"/>
-                        <TextBox Name="StepDelayInput" Text="0.8" HorizontalContentAlignment="Center"/>
+                      <StackPanel Grid.Column="0" Spacing="2">
+                        <TextBlock Classes="Muted" Text="Interval (ticks)"/>
+                        <TextBox Name="IntervalTicksInput" Text="10000" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Ticks per cursor step (10000 ticks = 1.00 ms/step; 7500 = 0.75 ms/step)"/>
+                        <TextBlock Name="IntervalMsHintText" Classes="Muted" FontSize="10.5"
+                                   Foreground="#93C5FD" Text="1.00 ms/step"/>
                       </StackPanel>
-                      <StackPanel Grid.Column="2" Spacing="3">
-                        <TextBlock Classes="Muted" Text="Stroke Gap (ms)"/>
-                        <TextBox Name="StrokeGapInput" Text="30" HorizontalContentAlignment="Center"/>
+                      <StackPanel Grid.Column="2" Spacing="2">
+                        <TextBlock Classes="Muted" Text="Click Delay (ms)"/>
+                        <TextBox Name="ClickDelayInput" Text="600" HorizontalContentAlignment="Center"
+                                 ToolTip.Tip="Line cooldown in ms (600 ms prevents Roblox Free Draw rate-limit warnings)"/>
+                        <TextBlock Classes="Muted" FontSize="10.5" Text="Line cooldown (anti-spam)"/>
                       </StackPanel>
                     </Grid>
+                    <StackPanel Spacing="3">
+                      <TextBlock Classes="Muted" Text="Speed Presets"/>
+                      <Grid ColumnDefinitions="*,5,*,5,*">
+                        <Button Name="PresetFreeDrawSafeBtn" Grid.Column="0"
+                                Classes="PresetBtn PresetActive" Content="Free Draw Safe"
+                                ToolTip.Tip="10000 ticks / 600 ms · Free Draw Bypass ON"/>
+                        <Button Name="PresetFreeDrawFastBtn" Grid.Column="2"
+                                Classes="PresetBtn" Content="Free Draw Fast"
+                                ToolTip.Tip="7500 ticks / 550 ms · Free Draw Bypass ON"/>
+                        <Button Name="PresetTurboPaintBtn" Grid.Column="4"
+                                Classes="PresetBtn" Content="Turbo / Paint"
+                                ToolTip.Tip="2500 ticks / 50 ms · Free Draw Bypass OFF"/>
+                      </Grid>
+                    </StackPanel>
                     <CheckBox Name="FreeDrawBypassCheck" IsChecked="True" FontSize="12"
                               Content="Free Draw Rate-Limit Bypass"/>
                   </StackPanel>

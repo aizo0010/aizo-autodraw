@@ -28,8 +28,21 @@ public class DrawSettings
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.FastFillZigZag;
     public DrawMode Mode { get; set; } = DrawMode.Bot;
     public double HumanizeStrength { get; set; } = 0.5;
-    public double StepDelayMs { get; set; } = 0.8;
-    public int StrokeGapMs { get; set; } = 30;
+    public long IntervalTicks { get; set; } = 10000;
+    public int ClickDelayMs { get; set; } = 600;
+
+    public double StepDelayMs
+    {
+        get => IntervalTicks / (double)TimeSpan.TicksPerMillisecond;
+        set => IntervalTicks = Math.Max(1000L, (long)Math.Round(value * TimeSpan.TicksPerMillisecond));
+    }
+
+    public int StrokeGapMs
+    {
+        get => ClickDelayMs;
+        set => ClickDelayMs = Math.Max(0, value);
+    }
+
     public int MinChunkPixels { get; set; } = 12;
     public int ScanlineStep { get; set; } = 2;
     public bool FreeDrawBypass { get; set; } = true;
@@ -678,6 +691,104 @@ public static class StrokeEngine
         return ordered;
     }
 
+    public static int ComputeEffectiveStrokeCooldownMs(
+        DrawSettings settings,
+        int strokePointCount,
+        double strokeElapsedMs,
+        int strokeIndex,
+        Random? rng = null)
+    {
+        settings ??= new DrawSettings();
+        int baseCooldown = Math.Max(0, settings.ClickDelayMs);
+        bool isHumanize = settings.Mode == DrawMode.Humanize;
+        double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+        var rand = isHumanize ? (rng ?? Random.Shared) : null;
+
+        if (!settings.FreeDrawBypass)
+        {
+            if (!isHumanize || baseCooldown == 0)
+                return baseCooldown;
+
+            double jittered = baseCooldown * (0.85 + rand!.NextDouble() * (0.25 + 0.20 * strength));
+            return Math.Max(0, (int)Math.Round(jittered));
+        }
+
+        // Roblox Free Draw anti-spam protection:
+        // Enforce a safe unified post-stroke cooldown (no double-sleep) so consecutive line
+        // commits stay safely below Free Draw's rolling anti-spam threshold.
+        double elapsed = Math.Max(0.0, strokeElapsedMs);
+        int effectiveFloor;
+        if (elapsed < 200.0 || strokePointCount < 25)
+        {
+            int shortTarget = Math.Max(baseCooldown, 650);
+            int wallClockPad = (int)Math.Ceiling(Math.Max(0.0, 680.0 - elapsed));
+            effectiveFloor = Math.Max(shortTarget, Math.Min(wallClockPad, shortTarget + 50));
+        }
+        else
+        {
+            effectiveFloor = Math.Max(baseCooldown, 550);
+        }
+
+        // Brief 150 ms breather every 10 strokes so Free Draw's rolling anti-spam bucket drains cleanly
+        if (strokeIndex >= 0 && (strokeIndex + 1) % 10 == 0)
+        {
+            effectiveFloor += 150;
+        }
+
+        if (!isHumanize)
+            return effectiveFloor;
+
+        // Humanize mode jitters strictly at or above the safe floor when FreeDrawBypass is active
+        double extraJitter = rand!.NextDouble() * (50.0 + 70.0 * strength);
+        return effectiveFloor + (int)Math.Round(extraJitter);
+    }
+
+    public static List<List<Vector2>> EnforceFreeDrawMaxStrokeLength(
+        IReadOnlyList<List<Vector2>> strokes,
+        int maxPointsPerStroke = 250)
+    {
+        if (strokes is null || strokes.Count == 0)
+            return new List<List<Vector2>>();
+
+        int maxPts = Math.Max(2, maxPointsPerStroke);
+        int minTail = Math.Min(30, maxPts / 3);
+        var result = new List<List<Vector2>>(strokes.Count);
+
+        foreach (var stroke in strokes)
+        {
+            if (stroke is null || stroke.Count == 0) continue;
+
+            if (stroke.Count <= maxPts)
+            {
+                result.Add(new List<Vector2>(stroke));
+                continue;
+            }
+
+            int start = 0;
+            while (start < stroke.Count)
+            {
+                int remaining = stroke.Count - start;
+                if (remaining <= maxPts)
+                {
+                    result.Add(stroke.GetRange(start, remaining));
+                    break;
+                }
+
+                // Avoid leaving a tiny stub segment at the end by balancing the final two pieces
+                int take = maxPts;
+                if (remaining <= (2 * maxPts - 1) && (remaining - (maxPts - 1)) < minTail)
+                {
+                    take = (remaining + 1) / 2;
+                }
+
+                result.Add(stroke.GetRange(start, take));
+                start += take - 1; // 1-point overlap keeps split lines visually connected
+            }
+        }
+
+        return result;
+    }
+
     private static int PickWeightedSlot(int count, double strength, Random rand)
     {
         if (count <= 1) return 0;
@@ -825,7 +936,10 @@ public static class StrokeEngine
                 strength,
                 rng);
 
-            long stepTicks = Math.Max(1000L, (long)Math.Round(settings.StepDelayMs * TimeSpan.TicksPerMillisecond));
+            if (settings.FreeDrawBypass)
+                strokes = EnforceFreeDrawMaxStrokeLength(strokes, maxPointsPerStroke: 250);
+
+            long baseStepTicks = Math.Max(1000L, settings.IntervalTicks);
             int strokesSincePause = 0;
             int nextMicroPauseAt = isHumanize ? rng!.Next(12, 21) : int.MaxValue;
 
@@ -888,7 +1002,7 @@ public static class StrokeEngine
                             await NativeInput.WaitMs(4.0 + rng.NextDouble() * 6.0);
 
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(16.0 + 4.0 + rng.NextDouble() * 6.0);
+                            await NativeInput.WaitMs(18.0 + rng.NextDouble() * 7.0);
                         }
                         else
                         {
@@ -920,7 +1034,7 @@ public static class StrokeEngine
                         NativeInput.MouseUp(right: false);
                         await NativeInput.WaitMs(isHumanize ? (12.0 + rng!.NextDouble() * 8.0) : 15.0);
                         NativeInput.MouseDown(right: false);
-                        await NativeInput.WaitMs(isHumanize ? (12.0 + rng!.NextDouble() * 8.0) : 15.0);
+                        await NativeInput.WaitMs(isHumanize ? (18.0 + rng!.NextDouble() * 7.0) : 20.0);
                     }
 
                     if (IsPaused)
@@ -935,7 +1049,7 @@ public static class StrokeEngine
                             await NativeInput.MoveHumanizedToAsync(x, y, strength, rng);
                             await NativeInput.WaitMs(28.0 + rng!.NextDouble() * 16.0);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(16.0 + 4.0 + rng.NextDouble() * 6.0);
+                            await NativeInput.WaitMs(18.0 + rng.NextDouble() * 7.0);
                         }
                         else
                         {
@@ -950,45 +1064,51 @@ public static class StrokeEngine
                     if (isHumanize)
                     {
                         double cornerFactor = ComputeCornerFactor(stroke, pIdx);
-                        long humanTicks = ComputeHumanStepDelayTicks(stepTicks, pIdx, stroke.Count, cornerFactor, strength, rng);
+                        long humanTicks = ComputeHumanStepDelayTicks(baseStepTicks, pIdx, stroke.Count, cornerFactor, strength, rng);
                         await NativeInput.WaitTicks(humanTicks);
                     }
                     else
                     {
-                        await NativeInput.WaitTicks(stepTicks);
+                        await NativeInput.WaitTicks(baseStepTicks);
                     }
                 }
 
                 if (isHumanize)
                 {
                     if (!_haltRequested)
-                        await NativeInput.WaitMs(9.0 + 4.0 + rng!.NextDouble() * 6.0);
+                        await NativeInput.WaitMs(12.0 + rng!.NextDouble() * 6.0);
                     NativeInput.MouseUp(right: false);
-                    if (!_haltRequested)
-                        await NativeInput.WaitMs(4.0 + rng!.NextDouble() * 6.0);
                 }
                 else
                 {
-                    await NativeInput.WaitMs(15);
+                    if (!_haltRequested)
+                        await NativeInput.WaitMs(15);
                     NativeInput.MouseUp(right: false);
                 }
 
-                if (settings.FreeDrawBypass && !_haltRequested)
+                if (!_haltRequested)
                 {
-                    double minStrokeMs = Math.Clamp(stroke.Count * 1.5, 25.0, 1000.0);
-                    if (isHumanize)
-                        minStrokeMs *= 1.0 + rng!.NextDouble() * (0.08 + 0.12 * strength);
-                    double remaining = minStrokeMs - sw.Elapsed.TotalMilliseconds;
-                    if (remaining > 0)
-                        await NativeInput.WaitMs(remaining);
-                }
+                    int cooldownMs = ComputeEffectiveStrokeCooldownMs(
+                        settings,
+                        stroke.Count,
+                        sw.Elapsed.TotalMilliseconds,
+                        sIdx,
+                        rng);
 
-                if (!_haltRequested && settings.StrokeGapMs > 0)
-                {
-                    double gapMs = isHumanize
-                        ? settings.StrokeGapMs * (0.85 + rng!.NextDouble() * (0.25 + 0.20 * strength))
-                        : settings.StrokeGapMs;
-                    await NativeInput.WaitMs(gapMs);
+                    if (sIdx + 1 < strokes.Count)
+                    {
+                        if (cooldownMs > 0)
+                            await NativeInput.WaitMs(cooldownMs);
+                        else if (isHumanize)
+                            await NativeInput.WaitMs(4.0 + rng!.NextDouble() * 6.0);
+                    }
+                    else if (!manageHotkeys && settings.FreeDrawBypass)
+                    {
+                        // Keep a safe buffer between the last stroke of this layer and the next color layer
+                        int layerTailMs = Math.Min(cooldownMs, 300);
+                        if (layerTailMs > 0)
+                            await NativeInput.WaitMs(layerTailMs);
+                    }
                 }
 
                 if (isHumanize && !_haltRequested && sIdx + 1 < strokes.Count)
