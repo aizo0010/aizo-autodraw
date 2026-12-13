@@ -34,6 +34,28 @@ public enum StrokeTier
     CrossHatch = 5
 }
 
+public enum OpacityMode
+{
+    Transparency0To95 = 0,
+    Opacity100To5 = 1
+}
+
+public enum BrushAppPreset
+{
+    FreeDrawDecimal = 0,
+    ArtAppPixels = 1,
+    Custom = 2
+}
+
+public sealed class BrushToolState
+{
+    public string? LastSizeText { get; set; }
+    public string? LastTranspText { get; set; }
+    public int SizeSwitchCount { get; set; }
+    public int TranspSwitchCount { get; set; }
+    public int TotalSwitchCount => SizeSwitchCount + TranspSwitchCount;
+}
+
 public sealed class HumanStroke
 {
     public List<Vector2> Points { get; set; } = new();
@@ -44,6 +66,9 @@ public sealed class HumanStroke
     public bool AllowOvershoot { get; set; } = true;
     public double SpeedMultiplier { get; set; } = 1.0;
     public int? TargetLayerIndex { get; set; }
+    public double? TargetBrushSize { get; set; }
+    public int? TargetTransparencyPct { get; set; }
+    public float FillBrushRadiusPx { get; set; }
 }
 
 public static class HumanStrokeGeometry

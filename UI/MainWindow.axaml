@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.3" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -692,6 +692,137 @@
                                      ToolTip.Tip="Human pacing multiplier (0.5-2.0): tunes natural acceleration/corner slowdown speed without breaking Free Draw safety."/>
                           </StackPanel>
                         </Grid>
+
+                        <!-- v2.4.0 Auto Brush Thickness (Size) & Auto Transparency (Opacity) -->
+                        <Border Background="#0D0D11" BorderBrush="#23232B" BorderThickness="1"
+                                CornerRadius="7" Padding="8,6" Margin="0,4,0,0">
+                          <StackPanel Spacing="5">
+                            <TextBlock Text="Auto Thickness &amp; Transparency" FontWeight="SemiBold" FontSize="11.5" Foreground="#E4E4E7"/>
+                            <StackPanel Spacing="2">
+                              <TextBlock Classes="Muted" Text="App Brush Preset"/>
+                              <ComboBox Name="BrushPresetCombo" SelectedIndex="0" FontSize="11"
+                                        Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                        ToolTip.Tip="Brush Preset: Free Draw! uses 0.05-2.00 thickness and 0-95% transparency (0=solid); Art App uses 1-100 px and Opacity (100=solid); Custom keeps your own values.">
+                                <ComboBoxItem Content="Free Draw! (0.05-2.00 / 0-95%)"/>
+                                <ComboBoxItem Content="Art App (1-100 px / Opacity)"/>
+                                <ComboBoxItem Content="Custom"/>
+                              </ComboBox>
+                            </StackPanel>
+
+                            <!-- Size Box Row -->
+                            <Grid ColumnDefinitions="Auto,6,*,4,Auto,4,Auto">
+                              <CheckBox Name="AutoBrushSizeCheck" Grid.Column="0" IsChecked="False" FontSize="11"
+                                        Content="Size" VerticalAlignment="Center"
+                                        ToolTip.Tip="Automatically type brush thickness into the picked Size box when switching between Fill, Macro, Mid, Micro, Hatch, and Gesture tiers."/>
+                              <Button Name="PickSizeBoxBtn" Grid.Column="2" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                      Content="Pick Size Box"
+                                      ToolTip.Tip="Click this, then left-click your game's Brush Thickness / Size text box to record its screen position (Right-click to cancel)."/>
+                              <Button Name="TestSizeBoxBtn" Grid.Column="4" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      Content="Test"
+                                      ToolTip.Tip="Test typing the Mid brush size into the picked Size box right now to verify your game accepts it."/>
+                              <Button Name="ClearSizeBoxBtn" Grid.Column="6" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      Content="×"
+                                      ToolTip.Tip="Clear the saved Brush Size box coordinates and turn off Auto Size."/>
+                            </Grid>
+                            <TextBlock Name="SizeBoxCoordsText" Classes="SubHint" Text="Size box: not set"/>
+
+                            <!-- Transparency Box Row -->
+                            <Grid ColumnDefinitions="Auto,6,*,4,Auto,4,Auto">
+                              <CheckBox Name="AutoTransparencyCheck" Grid.Column="0" IsChecked="False" FontSize="11"
+                                        Content="Transp" VerticalAlignment="Center"
+                                        ToolTip.Tip="Automatically type brush transparency/opacity into the picked box for faint Gesture underdrawing and translucent Cross-Hatch shading."/>
+                              <Button Name="PickTranspBoxBtn" Grid.Column="2" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                      Content="Pick Transp Box"
+                                      ToolTip.Tip="Click this, then left-click your game's Transparency / Opacity text box to record its screen position (Right-click to cancel)."/>
+                              <Button Name="TestTranspBoxBtn" Grid.Column="4" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      Content="Test"
+                                      ToolTip.Tip="Test typing the Cross-Hatch transparency into the picked Transparency box right now."/>
+                              <Button Name="ClearTranspBoxBtn" Grid.Column="6" Padding="5,3" MinHeight="24" FontSize="10.5"
+                                      Content="×"
+                                      ToolTip.Tip="Clear the saved Transparency box coordinates and turn off Auto Transparency."/>
+                            </Grid>
+                            <TextBlock Name="TranspBoxCoordsText" Classes="SubHint" Text="Transparency box: not set"/>
+
+                            <!-- Calibration & Polarity Row -->
+                            <Grid ColumnDefinitions="*,4,*,4,Auto,4,Auto">
+                              <StackPanel Grid.Column="0" Spacing="1">
+                                <TextBlock Classes="Muted" Text="Px/Unit" FontSize="10"/>
+                                <TextBox Name="MarkerFillPxPerUnitInput" Text="28" MinHeight="23" Padding="3,2"
+                                         FontSize="11" HorizontalContentAlignment="Center"
+                                         ToolTip.Tip="Zoom calibration (0.5-100): canvas pixels per 1.00 brush size unit (Free Draw! normal zoom ~28; Art Apps = 1.0). Controls safe marker-fill erosion and spacing."/>
+                              </StackPanel>
+                              <StackPanel Grid.Column="2" Spacing="1">
+                                <TextBlock Classes="Muted" Text="Delay ms" FontSize="10"/>
+                                <TextBox Name="BrushSwitchDelayInput" Text="180" MinHeight="23" Padding="3,2"
+                                         FontSize="11" HorizontalContentAlignment="Center"
+                                         ToolTip.Tip="Settle delay in ms (50-1500, default 180) after typing a new brush size or transparency."/>
+                              </StackPanel>
+                              <StackPanel Grid.Column="4" Spacing="1" Width="96">
+                                <TextBlock Classes="Muted" Text="Polarity" FontSize="10"/>
+                                <ComboBox Name="OpacityModeCombo" SelectedIndex="0" FontSize="10.5"
+                                          Padding="4,2" MinHeight="23" HorizontalAlignment="Stretch"
+                                          ToolTip.Tip="Transp 0-95: 0 = solid, 95 = faintest (Roblox Free Draw!). Opacity 100-5: 100 = solid, 5 = faintest (Krita/Photoshop/CSP).">
+                                  <ComboBoxItem Content="Transp 0-95"/>
+                                  <ComboBoxItem Content="Opacity 100-5"/>
+                                </ComboBox>
+                              </StackPanel>
+                              <CheckBox Name="AppendPercentCheck" Grid.Column="6" IsChecked="False" FontSize="10.5"
+                                        Content="%" VerticalAlignment="Bottom" Margin="0,0,0,2"
+                                        ToolTip.Tip="Append a '%' sign when typing transparency/opacity values (off by default for Free Draw!)."/>
+                            </Grid>
+
+                            <!-- Compact Per-Tier Brush Table -->
+                            <Grid ColumnDefinitions="56,6,*,6,*" Margin="0,2,0,0">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Tier" FontSize="10" FontWeight="SemiBold"/>
+                              <TextBlock Grid.Column="2" Classes="Muted" Text="Size" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                              <TextBlock Grid.Column="4" Classes="Muted" Text="Transp %" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Fill" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeFillInput" Text="0.50" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for thick Marker Fill core strokes (default 0.50 in Free Draw! ~14 px wide; narrow pockets fall back to Mid size)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspFillInput" Text="0" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for Marker Fill passes (default 0)."/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Macro" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeMacroInput" Text="0.25" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for Tier 1 Macro outer silhouette &amp; bold structural lineart (default 0.25 in Free Draw!)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspMacroInput" Text="0" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for Tier 1 Macro outlines (default 0)."/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Mid" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeMidInput" Text="0.20" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for Tier 2 Secondary inner lineart and narrow fill pockets (default 0.20 in Free Draw!, also restored when done)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspMidInput" Text="0" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for Tier 2 Secondary lineart (default 0)."/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Micro" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeMicroInput" Text="0.10" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for Tier 3 Micro details like eyes, lashes, and fine creases (default 0.10 in Free Draw!)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspMicroInput" Text="0" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for Tier 3 Micro details (default 0)."/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Hatch" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeHatchInput" Text="0.12" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for tonal Cross-Hatch shading passes in Shaded Sketch mode (default 0.12 in Free Draw!)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspHatchInput" Text="55" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for soft translucent Cross-Hatch shading (default 55)."/>
+                            </Grid>
+                            <Grid ColumnDefinitions="56,6,*,6,*">
+                              <TextBlock Grid.Column="0" Classes="Muted" Text="Gesture" FontSize="10.5" VerticalAlignment="Center"/>
+                              <TextBox Grid.Column="2" Name="TierSizeGestureInput" Text="0.15" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Brush size for optional Loose Gesture Opener underdrawing arcs (default 0.15 in Free Draw!)."/>
+                              <TextBox Grid.Column="4" Name="TierTranspGestureInput" Text="75" MinHeight="22" Padding="3,1" FontSize="11" HorizontalContentAlignment="Center"
+                                       ToolTip.Tip="Canonical transparency % (0=solid, 95=faintest) for faint Loose Gesture Opener strokes (default 75)."/>
+                            </Grid>
+                          </StackPanel>
+                        </Border>
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Spacing="3">

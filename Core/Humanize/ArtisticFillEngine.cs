@@ -21,7 +21,28 @@ public static class ArtisticFillEngine
         int scanlineStep = 3,
         double humanizeStrength = 0.5,
         int minStrokePoints = 4,
-        Random? rng = null)
+        Random? rng = null) =>
+        GenerateMarkerFillStrokes(
+            interiorMask,
+            scanlineStep,
+            humanizeStrength,
+            minStrokePoints,
+            rng,
+            fillBrushDiameterPx: 0.0,
+            fillBrushSize: null,
+            fallbackBrushSize: null,
+            fillTransparencyPct: null);
+
+    public static List<HumanStroke> GenerateMarkerFillStrokes(
+        byte[,] interiorMask,
+        int scanlineStep,
+        double humanizeStrength,
+        int minStrokePoints,
+        Random? rng,
+        double fillBrushDiameterPx,
+        double? fillBrushSize = null,
+        double? fallbackBrushSize = null,
+        int? fillTransparencyPct = null)
     {
         if (interiorMask is null)
             return new List<HumanStroke>();
@@ -36,7 +57,93 @@ public static class ArtisticFillEngine
         int minPts = Math.Max(2, minStrokePoints);
         var rand = rng ?? Random.Shared;
 
-        // 1. Find connected components on original interior mask
+        // Brush-aware thick core fill + narrow-pocket fallback pass
+        if (fillBrushDiameterPx >= 3.0)
+        {
+            int erodeRadius = Math.Clamp((int)Math.Floor(fillBrushDiameterPx * 0.42), 1, 20);
+            int thickStep = Math.Max(step, (int)Math.Round(fillBrushDiameterPx * 0.60));
+            byte[,] coreMask = ErodeByRadius(interiorMask, width, height, erodeRadius);
+
+            var coreStrokes = GenerateMarkerFillPass(
+                coreMask,
+                width,
+                height,
+                thickStep,
+                s,
+                minPts,
+                rand,
+                alreadyEroded: true,
+                targetBrushSize: fillBrushSize,
+                targetTransparencyPct: fillTransparencyPct,
+                fillBrushRadiusPx: erodeRadius);
+
+            // Compute uncovered narrow/small pockets: originalMask AND NOT dilate(coreMask, erodeRadius)
+            byte[,] covered = DilateByRadius(coreMask, width, height, erodeRadius);
+            byte[,] uncovered = new byte[width, height];
+            int uncoveredCount = 0;
+            for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                if (interiorMask[x, y] != 0 && covered[x, y] == 0)
+                {
+                    uncovered[x, y] = 1;
+                    uncoveredCount++;
+                }
+            }
+
+            if (uncoveredCount >= minPts)
+            {
+                var pocketStrokes = GenerateMarkerFillPass(
+                    uncovered,
+                    width,
+                    height,
+                    step,
+                    s,
+                    Math.Min(minPts, 3),
+                    rand,
+                    alreadyEroded: false,
+                    targetBrushSize: fallbackBrushSize ?? fillBrushSize,
+                    targetTransparencyPct: fillTransparencyPct,
+                    fillBrushRadiusPx: 1f);
+
+                int clusterOffset = coreStrokes.Count > 0 ? coreStrokes.Count : 0;
+                for (int i = 0; i < pocketStrokes.Count; i++)
+                    pocketStrokes[i].RegionClusterId += clusterOffset;
+
+                coreStrokes.AddRange(pocketStrokes);
+            }
+
+            return coreStrokes;
+        }
+
+        return GenerateMarkerFillPass(
+            interiorMask,
+            width,
+            height,
+            step,
+            s,
+            minPts,
+            rand,
+            alreadyEroded: false,
+            targetBrushSize: fillBrushSize,
+            targetTransparencyPct: fillTransparencyPct,
+            fillBrushRadiusPx: 1f);
+    }
+
+    private static List<HumanStroke> GenerateMarkerFillPass(
+        byte[,] interiorMask,
+        int width,
+        int height,
+        int step,
+        double s,
+        int minPts,
+        Random rand,
+        bool alreadyEroded,
+        double? targetBrushSize,
+        int? targetTransparencyPct,
+        float fillBrushRadiusPx)
+    {
+        // 1. Find connected components on mask
         int[,] labels = new int[width, height];
         var components = new List<List<(int x, int y)>>();
         var queue = new Queue<(int x, int y)>();
@@ -77,8 +184,8 @@ public static class ArtisticFillEngine
         if (components.Count == 0)
             return new List<HumanStroke>();
 
-        // 2. Build 1-px eroded mask so fills stay strictly inside outlines (falling back per thin component)
-        byte[,] erodedMask = ErodeBy1Px(interiorMask, width, height);
+        // 2. Build 1-px eroded mask unless caller already eroded by brush radius
+        byte[,]? erodedMask = alreadyEroded ? null : ErodeBy1Px(interiorMask, width, height);
         int[,] activeCompMask = new int[width, height];
 
         var compBounds = new List<(int compId, int minX, int minY, int maxX, int maxY, List<(int x, int y)> pixels)>(components.Count);
@@ -87,17 +194,26 @@ public static class ArtisticFillEngine
         {
             int compId = idx + 1;
             var origPixels = components[idx];
-            var erodedPixels = new List<(int x, int y)>(origPixels.Count);
+            List<(int x, int y)> chosenPixels;
 
-            for (int i = 0; i < origPixels.Count; i++)
+            if (alreadyEroded)
             {
-                var (px, py) = origPixels[i];
-                if (erodedMask[px, py] != 0)
-                    erodedPixels.Add((px, py));
+                chosenPixels = origPixels;
+            }
+            else
+            {
+                var erodedPixels = new List<(int x, int y)>(origPixels.Count);
+                for (int i = 0; i < origPixels.Count; i++)
+                {
+                    var (px, py) = origPixels[i];
+                    if (erodedMask![px, py] != 0)
+                        erodedPixels.Add((px, py));
+                }
+
+                // Fallback to original component pixels if 1-px erosion collapses a thin region
+                chosenPixels = erodedPixels.Count >= Math.Max(minPts, 6) ? erodedPixels : origPixels;
             }
 
-            // Fallback to original component pixels if 1-px erosion collapses a thin region
-            var chosenPixels = erodedPixels.Count >= Math.Max(minPts, 6) ? erodedPixels : origPixels;
             int minX = width, minY = height, maxX = 0, maxY = 0;
             for (int i = 0; i < chosenPixels.Count; i++)
             {
@@ -144,6 +260,39 @@ public static class ArtisticFillEngine
                 minPts,
                 c,
                 rand);
+
+            // Narrow-channel fallback: if a thin 2-4 px ribbon is too narrow for rotated cross-scans,
+            // trace its single clean centerline sweep strictly inside the original component mask.
+            if (compStrokes.Count == 0 && !alreadyEroded && pixels.Count >= minPts)
+            {
+                byte[,] singleCompMask = new byte[width, height];
+                var origComp = components[compId - 1];
+                for (int k = 0; k < origComp.Count; k++)
+                    singleCompMask[origComp[k].x, origComp[k].y] = 1;
+
+                var thinChains = LineartExtractor.ExtractCenterlineSkeleton(singleCompMask, minContourLength: Math.Min(minPts, 2));
+                foreach (var chain in thinChains)
+                {
+                    if (chain.Count < 2) continue;
+                    compStrokes.Add(new HumanStroke
+                    {
+                        Points = chain,
+                        Tier = StrokeTier.MarkerFill,
+                        RegionClusterId = c,
+                        ArcLength = HumanStrokeGeometry.ComputeArcLength(chain),
+                        ImportanceScore = chain.Count,
+                        AllowOvershoot = false,
+                        SpeedMultiplier = 1.15
+                    });
+                }
+            }
+
+            for (int i = 0; i < compStrokes.Count; i++)
+            {
+                compStrokes[i].TargetBrushSize = targetBrushSize;
+                compStrokes[i].TargetTransparencyPct = targetTransparencyPct;
+                compStrokes[i].FillBrushRadiusPx = fillBrushRadiusPx;
+            }
 
             allStrokes.AddRange(compStrokes);
         }
@@ -275,6 +424,75 @@ public static class ArtisticFillEngine
             }
         }
         return eroded;
+    }
+
+    private static byte[,] ErodeByRadius(byte[,] mask, int width, int height, int radius)
+    {
+        if (radius <= 1)
+            return ErodeBy1Px(mask, width, height);
+
+        // Fast exact Euclidean distance transform via 2-pass squared chamfer / disk test
+        // Precompute disk offsets once for clean, exact circular erosion (radius <= 20)
+        var offsets = BuildDiskOffsets(radius);
+        var eroded = new byte[width, height];
+
+        for (int y = radius; y < height - radius; y++)
+        for (int x = radius; x < width - radius; x++)
+        {
+            if (mask[x, y] == 0) continue;
+            bool allInside = true;
+            for (int k = 0; k < offsets.Length; k++)
+            {
+                if (mask[x + offsets[k].dx, y + offsets[k].dy] == 0)
+                {
+                    allInside = false;
+                    break;
+                }
+            }
+            if (allInside)
+                eroded[x, y] = 1;
+        }
+
+        return eroded;
+    }
+
+    private static byte[,] DilateByRadius(byte[,] mask, int width, int height, int radius)
+    {
+        var dilated = new byte[width, height];
+        if (radius <= 0)
+        {
+            Array.Copy(mask, dilated, mask.Length);
+            return dilated;
+        }
+
+        var offsets = BuildDiskOffsets(radius);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (mask[x, y] == 0) continue;
+            for (int k = 0; k < offsets.Length; k++)
+            {
+                int nx = x + offsets[k].dx;
+                int ny = y + offsets[k].dy;
+                if (nx >= 0 && nx < width && ny >= 0 && ny < height)
+                    dilated[nx, ny] = 1;
+            }
+        }
+
+        return dilated;
+    }
+
+    private static (int dx, int dy)[] BuildDiskOffsets(int radius)
+    {
+        int r2 = radius * radius;
+        var list = new List<(int dx, int dy)>((2 * radius + 1) * (2 * radius + 1));
+        for (int dy = -radius; dy <= radius; dy++)
+        for (int dx = -radius; dx <= radius; dx++)
+        {
+            if (dx * dx + dy * dy <= r2)
+                list.Add((dx, dy));
+        }
+        return list.ToArray();
     }
 
     private static float ChooseMarkerDiagonalAngle(List<(int x, int y)> pixels, Random rand)

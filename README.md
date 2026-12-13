@@ -11,8 +11,12 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
-- **Two Drawing Modes: Bot & Artist-Grade Humanized Speedpaint Engine (`v2.3`)**
+- **Two Drawing Modes: Bot & Artist-Grade Humanized Speedpaint Engine (`v2.4`)**
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision (100% untouched).
+  - **Auto Brush Thickness (Size) & Auto Transparency (Opacity) (`v2.4`):**
+    - **One-Click Box Pickers & Test Buttons:** Pick your game/app's Brush Size and Transparency boxes directly from the screen (same reliable Win32 hardware typing macro as Hex color switching), with instant **Test** buttons.
+    - **Calibrated App Presets:** Out-of-the-box **Roblox *Free Draw!* (`0.05–2.00` thickness, `0–95%` transparency where `0` = solid, `28 px/unit`)** and **Art App (`1–100 px`, Opacity `100–5` for Krita/Photoshop/CSP)** plus full **Custom** tuning.
+    - **Per-Tier Line Weight & Brush-Aware Marker Fills:** Automatically switches between thick **`0.50`** core marker fills (with safe radius erosion and **`0.20`** narrow-pocket fallback so thick fills never bleed past outlines), bold **`0.25`** Tier 1 Macro silhouettes, **`0.20`** Tier 2 lineart, crisp **`0.10`** Tier 3 micro-details, translucent **`0.12` / `55%`** cross-hatching, and faint **`0.15` / `75%`** gesture underdrawing — state-cached across layers so only 3–6 switches happen per drawing, restoring normal pen size & solid opacity when finished.
   - **Artist-Grade Humanize Mode (`Artist Lineart`, `Shaded Sketch`, `Speedpaint Color`):** Draws like a real digital artist while staying fast and Free Draw safe:
     - **Centerline Skeleton / XDoG / Auto-Canny Lineart Extraction:** Zhang-Suen topological thinning collapses thick black ink lines into single confident centerline strokes (never hollow double outlines), with optional **XDoG** tonal ink extraction and **Auto-Canny** contours.
     - **CSI (C-S-I) Smooth Curve Fitting:** Merges tangent-aligned segments (`dot > 0.80`), splits only at true geometric corners (`> 45°`), simplifies via Ramer-Douglas-Peucker, resamples along centripetal Catmull-Rom splines, and applies tier-aware Ornstein-Uhlenbeck hand drift.

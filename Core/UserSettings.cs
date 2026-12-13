@@ -161,6 +161,35 @@ public class AppSettings
     public int HumanizeHatchDensity { get; set; } = 3;
     public int HumanizeUndoRealismPct { get; set; } = 0;
     public bool HumanizeGesturePass { get; set; } = false;
+
+    // v2.4.0 Auto Brush Thickness (Size) & Auto Transparency (Opacity)
+    public bool AutoBrushSizeEnabled { get; set; } = false;
+    public bool AutoTransparencyEnabled { get; set; } = false;
+    public int? SizeBoxX { get; set; }
+    public int? SizeBoxY { get; set; }
+    public int? TransparencyBoxX { get; set; }
+    public int? TransparencyBoxY { get; set; }
+    public int BrushSwitchDelayMs { get; set; } = 180;
+    public BrushAppPreset BrushPreset { get; set; } = BrushAppPreset.FreeDrawDecimal;
+    public double BrushSizeMin { get; set; } = 0.05;
+    public double BrushSizeMax { get; set; } = 2.00;
+    public int BrushSizeDecimals { get; set; } = 2;
+    public OpacityMode OpacityInputMode { get; set; } = OpacityMode.Transparency0To95;
+    public int MaxTransparencyPct { get; set; } = 95;
+    public bool AppendPercentToTransparency { get; set; } = false;
+    public double MarkerFillPixelsPerUnit { get; set; } = 28.0;
+    public double TierSizeGesture { get; set; } = 0.15;
+    public int TierTranspGesture { get; set; } = 75;
+    public double TierSizeMacro { get; set; } = 0.25;
+    public int TierTranspMacro { get; set; } = 0;
+    public double TierSizeSecondary { get; set; } = 0.20;
+    public int TierTranspSecondary { get; set; } = 0;
+    public double TierSizeMicro { get; set; } = 0.10;
+    public int TierTranspMicro { get; set; } = 0;
+    public double TierSizeMarkerFill { get; set; } = 0.50;
+    public int TierTranspMarkerFill { get; set; } = 0;
+    public double TierSizeCrossHatch { get; set; } = 0.12;
+    public int TierTranspCrossHatch { get; set; } = 55;
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public bool SmartStitchStrokes { get; set; } = true;
     public int MaxStitchGapPx { get; set; } = 2;
@@ -211,6 +240,33 @@ public class AppSettings
         HumanizeHatchDensity = HumanizeHatchDensity,
         HumanizeUndoRealismPct = HumanizeUndoRealismPct,
         HumanizeGesturePass = HumanizeGesturePass,
+        AutoBrushSizeEnabled = AutoBrushSizeEnabled,
+        AutoTransparencyEnabled = AutoTransparencyEnabled,
+        SizeBoxX = SizeBoxX,
+        SizeBoxY = SizeBoxY,
+        TransparencyBoxX = TransparencyBoxX,
+        TransparencyBoxY = TransparencyBoxY,
+        BrushSwitchDelayMs = BrushSwitchDelayMs,
+        BrushPreset = BrushPreset,
+        BrushSizeMin = BrushSizeMin,
+        BrushSizeMax = BrushSizeMax,
+        BrushSizeDecimals = BrushSizeDecimals,
+        OpacityInputMode = OpacityInputMode,
+        MaxTransparencyPct = MaxTransparencyPct,
+        AppendPercentToTransparency = AppendPercentToTransparency,
+        MarkerFillPixelsPerUnit = MarkerFillPixelsPerUnit,
+        TierSizeGesture = TierSizeGesture,
+        TierTranspGesture = TierTranspGesture,
+        TierSizeMacro = TierSizeMacro,
+        TierTranspMacro = TierTranspMacro,
+        TierSizeSecondary = TierSizeSecondary,
+        TierTranspSecondary = TierTranspSecondary,
+        TierSizeMicro = TierSizeMicro,
+        TierTranspMicro = TierTranspMicro,
+        TierSizeMarkerFill = TierSizeMarkerFill,
+        TierTranspMarkerFill = TierTranspMarkerFill,
+        TierSizeCrossHatch = TierSizeCrossHatch,
+        TierTranspCrossHatch = TierTranspCrossHatch,
         Algorithm = Algorithm,
         SmartStitchStrokes = SmartStitchStrokes,
         MaxStitchGapPx = MaxStitchGapPx,

@@ -37,6 +37,34 @@ public class DrawSettings
     public int HumanizeHatchDensity { get; set; } = 3;
     public int HumanizeUndoRealismPct { get; set; } = 0;
     public bool HumanizeGesturePass { get; set; } = false;
+
+    // v2.4.0 Auto Brush Thickness (Size) & Auto Transparency (Opacity)
+    public bool AutoBrushSizeEnabled { get; set; } = false;
+    public bool AutoTransparencyEnabled { get; set; } = false;
+    public Vector2? SizeBoxPosition { get; set; }
+    public Vector2? TransparencyBoxPosition { get; set; }
+    public int BrushSwitchDelayMs { get; set; } = 180;
+    public BrushAppPreset BrushPreset { get; set; } = BrushAppPreset.FreeDrawDecimal;
+    public double BrushSizeMin { get; set; } = 0.05;
+    public double BrushSizeMax { get; set; } = 2.00;
+    public int BrushSizeDecimals { get; set; } = 2;
+    public OpacityMode OpacityInputMode { get; set; } = OpacityMode.Transparency0To95;
+    public int MaxTransparencyPct { get; set; } = 95;
+    public bool AppendPercentToTransparency { get; set; } = false;
+    public double MarkerFillPixelsPerUnit { get; set; } = 28.0;
+
+    public double TierSizeGesture { get; set; } = 0.15;
+    public int TierTranspGesture { get; set; } = 75;
+    public double TierSizeMacro { get; set; } = 0.25;
+    public int TierTranspMacro { get; set; } = 0;
+    public double TierSizeSecondary { get; set; } = 0.20;
+    public int TierTranspSecondary { get; set; } = 0;
+    public double TierSizeMicro { get; set; } = 0.10;
+    public int TierTranspMicro { get; set; } = 0;
+    public double TierSizeMarkerFill { get; set; } = 0.50;
+    public int TierTranspMarkerFill { get; set; } = 0;
+    public double TierSizeCrossHatch { get; set; } = 0.12;
+    public int TierTranspCrossHatch { get; set; } = 55;
     public bool HumanizeContourFirst { get; set; } = true;
     public int HumanizeMinContourLength { get; set; } = 4;
     public bool HumanizeCannySketch { get; set; } = false;
@@ -1202,12 +1230,19 @@ public static class StrokeEngine
             byte[,] darkMask = ScanMask(sourceBitmap, isColorMask: false);
             if (HasSignificantThickInterior(darkMask, minPixels: 40))
             {
+                double fillDiaPx = settings.AutoBrushSizeEnabled
+                    ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
+                    : 0.0;
                 var fills = ArtisticFillEngine.GenerateMarkerFillStrokes(
                     darkMask,
                     scanlineStep: Math.Clamp(settings.ScanlineStep + 1, 2, 8),
                     humanizeStrength: strength,
                     minStrokePoints: Math.Max(3, minContourLen),
-                    rng: rand);
+                    rng: rand,
+                    fillBrushDiameterPx: fillDiaPx,
+                    fillBrushSize: settings.TierSizeMarkerFill,
+                    fallbackBrushSize: settings.TierSizeSecondary,
+                    fillTransparencyPct: settings.TierTranspMarkerFill);
 
                 for (int i = 0; i < fills.Count; i++)
                     fills[i].RegionClusterId += maxClusterId + 1;
@@ -1225,6 +1260,7 @@ public static class StrokeEngine
             plan = ArtistChoreographer.ChoreographStrokes(fbFitted, sourceBitmap.Width, sourceBitmap.Height, strength, includeGesturePass: false, rng: rand);
         }
 
+        BrushToolHelper.AssignBrushTargets(plan, settings);
         return plan;
     }
 
@@ -1291,10 +1327,14 @@ public static class StrokeEngine
         int? inkTarget = inkLayerIdx >= 0 ? inkLayerIdx : null;
         for (int i = 0; i < lineart.Count; i++)
             lineart[i].TargetLayerIndex = inkTarget;
+        BrushToolHelper.AssignBrushTargets(lineart, settings);
 
-        // 2. Build per-layer fill strokes (diagonal marker sweeps or choreographed CSI contours)
+        // 2. Build per-layer fill strokes (brush-aware diagonal marker sweeps or choreographed CSI contours)
         int fillStep = Math.Clamp(settings.ScanlineStep + 1, 2, 8);
         int minFillPts = Math.Max(3, minContourLen);
+        double fillBrushDiameterPx = settings.AutoBrushSizeEnabled
+            ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
+            : 0.0;
 
         for (int idx = 0; idx < layers.Count; idx++)
         {
@@ -1318,7 +1358,11 @@ public static class StrokeEngine
                     scanlineStep: fillStep,
                     humanizeStrength: strength,
                     minStrokePoints: minFillPts,
-                    rng: rand);
+                    rng: rand,
+                    fillBrushDiameterPx: fillBrushDiameterPx,
+                    fillBrushSize: settings.TierSizeMarkerFill,
+                    fallbackBrushSize: settings.TierSizeSecondary,
+                    fillTransparencyPct: settings.TierTranspMarkerFill);
 
                 // Fallback for very thin/fine layers so no active color layer is silently dropped
                 if (fills.Count == 0)
@@ -1341,6 +1385,12 @@ public static class StrokeEngine
                         maxStrokeLengthPx: 450,
                         rng: rand,
                         defaultTier: StrokeTier.MarkerFill);
+
+                    for (int f = 0; f < fills.Count; f++)
+                    {
+                        fills[f].TargetBrushSize = settings.TierSizeSecondary;
+                        fills[f].TargetTransparencyPct = settings.TierTranspMarkerFill;
+                    }
                 }
             }
             else
@@ -1357,6 +1407,7 @@ public static class StrokeEngine
 
             for (int f = 0; f < fills.Count; f++)
                 fills[f].TargetLayerIndex = idx;
+            BrushToolHelper.AssignBrushTargets(fills, settings);
 
             if (fills.Count > 0)
                 layerFills[idx] = fills;
@@ -1430,7 +1481,10 @@ public static class StrokeEngine
                     ImportanceScore = hs.ImportanceScore,
                     AllowOvershoot = hs.AllowOvershoot,
                     SpeedMultiplier = hs.SpeedMultiplier,
-                    TargetLayerIndex = hs.TargetLayerIndex
+                    TargetLayerIndex = hs.TargetLayerIndex,
+                    TargetBrushSize = hs.TargetBrushSize,
+                    TargetTransparencyPct = hs.TargetTransparencyPct,
+                    FillBrushRadiusPx = hs.FillBrushRadiusPx
                 });
                 continue;
             }
@@ -1451,7 +1505,10 @@ public static class StrokeEngine
                         ImportanceScore = hs.ImportanceScore,
                         AllowOvershoot = hs.AllowOvershoot,
                         SpeedMultiplier = hs.SpeedMultiplier,
-                        TargetLayerIndex = hs.TargetLayerIndex
+                        TargetLayerIndex = hs.TargetLayerIndex,
+                        TargetBrushSize = hs.TargetBrushSize,
+                        TargetTransparencyPct = hs.TargetTransparencyPct,
+                        FillBrushRadiusPx = hs.FillBrushRadiusPx
                     });
                     break;
                 }
@@ -1470,7 +1527,10 @@ public static class StrokeEngine
                     ImportanceScore = hs.ImportanceScore,
                     AllowOvershoot = hs.AllowOvershoot,
                     SpeedMultiplier = hs.SpeedMultiplier,
-                    TargetLayerIndex = hs.TargetLayerIndex
+                    TargetLayerIndex = hs.TargetLayerIndex,
+                    TargetBrushSize = hs.TargetBrushSize,
+                    TargetTransparencyPct = hs.TargetTransparencyPct,
+                    FillBrushRadiusPx = hs.FillBrushRadiusPx
                 });
                 start += take - 1; // 1-point overlap preserves seamless continuity
             }
@@ -1751,6 +1811,15 @@ public static class StrokeEngine
         {
             double perLayerSwitchMs = Math.Max(50, settings.ColorSwitchDelayMs) + 360.0;
             totalMs += layers * perLayerSwitchMs;
+        }
+
+        // Account for state-cached Auto Brush Thickness & Transparency macro switches
+        var (_, sizeSwitches, transpSwitches) = BrushToolHelper.CountPlanBrushSwitches(effective, settings);
+        int totalToolMacros = sizeSwitches + transpSwitches;
+        if (totalToolMacros > 0)
+        {
+            double perMacroMs = 450.0 + Math.Clamp(settings.BrushSwitchDelayMs, 50, 1500);
+            totalMs += totalToolMacros * perMacroMs;
         }
 
         for (int i = 0; i < effective.Count; i++)
@@ -2514,7 +2583,8 @@ public static class StrokeEngine
         Action<string>? onStatus = null,
         bool manageHotkeys = true,
         Action<DrawProgress>? onProgress = null,
-        Action<int, int>? onStrokeCompleted = null)
+        Action<int, int>? onStrokeCompleted = null,
+        BrushToolState? brushState = null)
     {
         if (manageHotkeys)
         {
@@ -2576,9 +2646,11 @@ public static class StrokeEngine
                         strength,
                         includeGesturePass: settings.HumanizeGesturePass,
                         rng: rng);
+                    BrushToolHelper.AssignBrushTargets(humanPlan, settings);
                 }
 
-                return await DrawHumanStrokesAsync(
+                var activeBrushState = brushState ?? new BrushToolState();
+                bool completedHuman = await DrawHumanStrokesAsync(
                     humanPlan,
                     origin,
                     settings,
@@ -2588,7 +2660,26 @@ public static class StrokeEngine
                     onProgress: manageHotkeys ? onProgress : null,
                     onStrokeCompleted: onStrokeCompleted,
                     canvasWidth: maskBitmap.Width,
-                    canvasHeight: maskBitmap.Height);
+                    canvasHeight: maskBitmap.Height,
+                    brushState: activeBrushState);
+
+                if (manageHotkeys && completedHuman && !_haltRequested && !SkipCurrentLayerRequested && activeBrushState.TotalSwitchCount > 0)
+                {
+                    await BrushToolHelper.ExecuteBrushSwitchAsync(
+                        settings.TierSizeSecondary,
+                        0,
+                        settings,
+                        activeBrushState,
+                        isHumanize: true,
+                        strength,
+                        rng,
+                        shouldStop: () => _haltRequested || SkipCurrentLayerRequested,
+                        isPaused: () => IsPaused,
+                        onStatus: onStatus,
+                        statusPrefix: prefix);
+                }
+
+                return completedHuman;
             }
 
             int minPx = isColorMask ? settings.MinChunkPixels : Math.Max(1, settings.MinChunkPixels / 2);
@@ -3120,7 +3211,8 @@ public static class StrokeEngine
         Action<DrawProgress>? onProgress = null,
         Action<int, int>? onStrokeCompleted = null,
         int canvasWidth = 0,
-        int canvasHeight = 0)
+        int canvasHeight = 0,
+        BrushToolState? brushState = null)
     {
         if (plan is null || plan.Count == 0)
             return true;
@@ -3171,6 +3263,8 @@ public static class StrokeEngine
             int gestureStrokesDrawn = 0;
             bool gesturePhaseHandled = false;
             StrokeTier? prevTier = null;
+            var activeBrushState = brushState ?? new BrushToolState();
+            BrushToolHelper.AssignBrushTargets(strokes, settings);
 
             for (int sIdx = 0; sIdx < strokes.Count; sIdx++)
             {
@@ -3183,7 +3277,9 @@ public static class StrokeEngine
                 if (prevTier == StrokeTier.Gesture && hs.Tier != StrokeTier.Gesture && gestureStrokesDrawn > 0 && !gesturePhaseHandled)
                 {
                     gesturePhaseHandled = true;
-                    if (settings.HumanizeCanvasType == HumanizeCanvasType.SingleLayer && undoPct > 0)
+                    // When AutoTransparency is enabled, keep the faint 75% underdrawing unless Undo Realism % explicitly requests temporary undo
+                    bool shouldUndoGesture = settings.HumanizeCanvasType == HumanizeCanvasType.SingleLayer && undoPct > 0;
+                    if (shouldUndoGesture)
                     {
                         await NativeInput.WaitMs(220.0 + rng.NextDouble() * 140.0);
                         for (int u = 0; u < gestureStrokesDrawn && !_haltRequested && !SkipCurrentLayerRequested; u++)
@@ -3205,6 +3301,23 @@ public static class StrokeEngine
 
                     if (_haltRequested || SkipCurrentLayerRequested) break;
                 }
+
+                // State-cached Auto Brush Thickness & Transparency switching (only fires when tier/target changes)
+                var (defSize, defTransp) = BrushToolHelper.ResolveTierBrushTargets(hs.Tier, settings);
+                await BrushToolHelper.ExecuteBrushSwitchAsync(
+                    hs.TargetBrushSize ?? defSize,
+                    hs.TargetTransparencyPct ?? defTransp,
+                    settings,
+                    activeBrushState,
+                    isHumanize: true,
+                    strength,
+                    rng,
+                    shouldStop: () => _haltRequested || SkipCurrentLayerRequested,
+                    isPaused: () => IsPaused,
+                    onStatus: onStatus,
+                    statusPrefix: prefix);
+
+                if (_haltRequested || SkipCurrentLayerRequested) break;
 
                 double speedMul = Math.Clamp(hs.SpeedMultiplier > 0 ? hs.SpeedMultiplier : 1.0, 0.4, 2.5);
                 long tierStepTicks = Math.Max(1000L, (long)Math.Round(baseStepTicks / speedMul));
@@ -3303,6 +3416,22 @@ public static class StrokeEngine
                             await NativeInput.WaitMs(layerTailMs);
                     }
                 }
+            }
+
+            if (manageHotkeys && !_haltRequested && !SkipCurrentLayerRequested && activeBrushState.TotalSwitchCount > 0)
+            {
+                await BrushToolHelper.ExecuteBrushSwitchAsync(
+                    settings.TierSizeSecondary,
+                    0,
+                    settings,
+                    activeBrushState,
+                    isHumanize: true,
+                    strength,
+                    rng,
+                    shouldStop: () => _haltRequested || SkipCurrentLayerRequested,
+                    isPaused: () => IsPaused,
+                    onStatus: onStatus,
+                    statusPrefix: prefix);
             }
 
             return !_haltRequested && !SkipCurrentLayerRequested;
@@ -3422,6 +3551,7 @@ public static class StrokeEngine
             bool isHumanize = settings.Mode == DrawMode.Humanize;
             double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
             Random? rng = isHumanize ? new Random() : null;
+            var sharedBrushState = new BrushToolState();
 
             // v2.3 Artist-Grade Speedpaint Color workflow (Bot mode below stays 100% untouched!)
             if (isHumanize && settings.HumanizeStyle == HumanizeStyle.SpeedpaintColor)
@@ -3533,7 +3663,8 @@ public static class StrokeEngine
                             });
                         },
                         canvasWidth: planSource.Width,
-                        canvasHeight: planSource.Height);
+                        canvasHeight: planSource.Height,
+                        brushState: sharedBrushState);
 
                     planStrokesDone = Math.Max(planStrokesDone, Math.Min(totalPlanStrokes, baseDone + passStrokes.Count));
                     if (isLayerFillPass)
@@ -3585,6 +3716,21 @@ public static class StrokeEngine
                         var inkLayer = activeLayers[inkIdx];
                         await RunSpeedpaintPassAsync($"Lineart Finish ({inkLayer.DisplayHex})", inkLayer, inkIdx, lineart, isLayerFillPass: false);
                     }
+                }
+
+                if (!_haltRequested && sharedBrushState.TotalSwitchCount > 0)
+                {
+                    await BrushToolHelper.ExecuteBrushSwitchAsync(
+                        settings.TierSizeSecondary,
+                        0,
+                        settings,
+                        sharedBrushState,
+                        isHumanize: true,
+                        strength,
+                        rng,
+                        shouldStop: () => _haltRequested,
+                        isPaused: () => IsPaused,
+                        onStatus: onStatus);
                 }
 
                 return (!_haltRequested, drawnCount);
@@ -3701,7 +3847,8 @@ public static class StrokeEngine
                             Detail = $"Stroke {doneInLayer}/{totalInLayer}",
                             RemainingEta = FormatDuration(TimeSpan.FromSeconds(remStrokes * secPerStroke))
                         });
-                    });
+                    },
+                    brushState: sharedBrushState);
 
                 if (_haltRequested) break;
 
@@ -3742,10 +3889,26 @@ public static class StrokeEngine
                                 onProgress: null,
                                 onStrokeCompleted: null,
                                 canvasWidth: hatchSrc.Width,
-                                canvasHeight: hatchSrc.Height);
+                                canvasHeight: hatchSrc.Height,
+                                brushState: sharedBrushState);
                         }
                     }
                 }
+            }
+
+            if (isHumanize && !_haltRequested && sharedBrushState.TotalSwitchCount > 0)
+            {
+                await BrushToolHelper.ExecuteBrushSwitchAsync(
+                    settings.TierSizeSecondary,
+                    0,
+                    settings,
+                    sharedBrushState,
+                    isHumanize: true,
+                    strength,
+                    rng,
+                    shouldStop: () => _haltRequested,
+                    isPaused: () => IsPaused,
+                    onStatus: onStatus);
             }
 
             return (!_haltRequested, drawnCount);

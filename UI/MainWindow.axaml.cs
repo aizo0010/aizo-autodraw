@@ -60,6 +60,14 @@ public partial class MainWindow : Window
     private bool _updatingDimensions;
     private bool _isPickingSwatches;
     private bool _isPickingHexBox;
+    private bool _isPickingSizeBox;
+    private bool _isPickingTranspBox;
+    private Vector2? _sizeBoxPos;
+    private Vector2? _transpBoxPos;
+    private bool _applyingBrushPreset;
+    private double _brushSizeMin = 0.05;
+    private double _brushSizeMax = 2.00;
+    private int _brushSizeDecimals = 2;
     private bool _isDraggingWindow;
     private PixelPoint _dragStartWindowPos;
     private (int X, int Y) _dragStartCursor;
@@ -223,6 +231,35 @@ public partial class MainWindow : Window
             SetStatus("Cleared all palette swatches.");
         };
         PickHexBoxButton.Click += OnPickHexBoxClick;
+
+        // Auto Brush Thickness & Transparency controls (v2.4.0)
+        BrushPresetCombo.SelectionChanged += (_, _) =>
+        {
+            if (_applyingBrushPreset) return;
+            var preset = (BrushAppPreset)Math.Clamp(BrushPresetCombo.SelectedIndex, 0, 2);
+            ApplyBrushPreset(preset, announce: true);
+        };
+        PickSizeBoxBtn.Click += OnPickSizeBoxClick;
+        ClearSizeBoxBtn.Click += (_, _) =>
+        {
+            _sizeBoxPos = null;
+            AutoBrushSizeCheck.IsChecked = false;
+            UpdateBrushBoxLabels();
+            SaveCurrentSettings();
+            SetStatus("Cleared Brush Size box coordinates.");
+        };
+        TestSizeBoxBtn.Click += async (_, _) => await TestSizeBoxAsync();
+
+        PickTranspBoxBtn.Click += OnPickTranspBoxClick;
+        ClearTranspBoxBtn.Click += (_, _) =>
+        {
+            _transpBoxPos = null;
+            AutoTransparencyCheck.IsChecked = false;
+            UpdateBrushBoxLabels();
+            SaveCurrentSettings();
+            SetStatus("Cleared Transparency box coordinates.");
+        };
+        TestTranspBoxBtn.Click += async (_, _) => await TestTranspBoxAsync();
 
         // Layers & Actions
         SelectAllLayersBtn.Click += (_, _) => SetAllLayersEnabled(true);
@@ -439,6 +476,33 @@ public partial class MainWindow : Window
             HumanizeHatchDensity = draw.HumanizeHatchDensity,
             HumanizeUndoRealismPct = draw.HumanizeUndoRealismPct,
             HumanizeGesturePass = draw.HumanizeGesturePass,
+            AutoBrushSizeEnabled = draw.AutoBrushSizeEnabled,
+            AutoTransparencyEnabled = draw.AutoTransparencyEnabled,
+            SizeBoxX = draw.SizeBoxPosition.HasValue ? (int)MathF.Round(draw.SizeBoxPosition.Value.X) : null,
+            SizeBoxY = draw.SizeBoxPosition.HasValue ? (int)MathF.Round(draw.SizeBoxPosition.Value.Y) : null,
+            TransparencyBoxX = draw.TransparencyBoxPosition.HasValue ? (int)MathF.Round(draw.TransparencyBoxPosition.Value.X) : null,
+            TransparencyBoxY = draw.TransparencyBoxPosition.HasValue ? (int)MathF.Round(draw.TransparencyBoxPosition.Value.Y) : null,
+            BrushSwitchDelayMs = draw.BrushSwitchDelayMs,
+            BrushPreset = draw.BrushPreset,
+            BrushSizeMin = draw.BrushSizeMin,
+            BrushSizeMax = draw.BrushSizeMax,
+            BrushSizeDecimals = draw.BrushSizeDecimals,
+            OpacityInputMode = draw.OpacityInputMode,
+            MaxTransparencyPct = draw.MaxTransparencyPct,
+            AppendPercentToTransparency = draw.AppendPercentToTransparency,
+            MarkerFillPixelsPerUnit = draw.MarkerFillPixelsPerUnit,
+            TierSizeGesture = draw.TierSizeGesture,
+            TierTranspGesture = draw.TierTranspGesture,
+            TierSizeMacro = draw.TierSizeMacro,
+            TierTranspMacro = draw.TierTranspMacro,
+            TierSizeSecondary = draw.TierSizeSecondary,
+            TierTranspSecondary = draw.TierTranspSecondary,
+            TierSizeMicro = draw.TierSizeMicro,
+            TierTranspMicro = draw.TierTranspMicro,
+            TierSizeMarkerFill = draw.TierSizeMarkerFill,
+            TierTranspMarkerFill = draw.TierTranspMarkerFill,
+            TierSizeCrossHatch = draw.TierSizeCrossHatch,
+            TierTranspCrossHatch = draw.TierTranspCrossHatch,
             Algorithm = draw.Algorithm,
             SmartStitchStrokes = draw.SmartStitchStrokes,
             MaxStitchGapPx = draw.MaxStitchGapPx,
@@ -482,6 +546,43 @@ public partial class MainWindow : Window
         HumanizeHatchDensityInput.Text = Math.Clamp(cfg.HumanizeHatchDensity, 1, 5).ToString(CultureInfo.InvariantCulture);
         HumanizeUndoRealismInput.Text = Math.Clamp(cfg.HumanizeUndoRealismPct, 0, 10).ToString(CultureInfo.InvariantCulture);
         HumanizeGesturePassCheck.IsChecked = cfg.HumanizeGesturePass;
+
+        _applyingBrushPreset = true;
+        try
+        {
+            BrushPresetCombo.SelectedIndex = Math.Clamp((int)cfg.BrushPreset, 0, 2);
+            _brushSizeMin = cfg.BrushSizeMin > 0 ? cfg.BrushSizeMin : 0.05;
+            _brushSizeMax = cfg.BrushSizeMax > _brushSizeMin ? cfg.BrushSizeMax : 2.00;
+            _brushSizeDecimals = Math.Clamp(cfg.BrushSizeDecimals, 0, 2);
+            AutoBrushSizeCheck.IsChecked = cfg.AutoBrushSizeEnabled;
+            AutoTransparencyCheck.IsChecked = cfg.AutoTransparencyEnabled;
+            _sizeBoxPos = cfg.SizeBoxX.HasValue && cfg.SizeBoxY.HasValue ? new Vector2(cfg.SizeBoxX.Value, cfg.SizeBoxY.Value) : null;
+            _transpBoxPos = cfg.TransparencyBoxX.HasValue && cfg.TransparencyBoxY.HasValue ? new Vector2(cfg.TransparencyBoxX.Value, cfg.TransparencyBoxY.Value) : null;
+            BrushSwitchDelayInput.Text = Math.Clamp(cfg.BrushSwitchDelayMs, 50, 1500).ToString(CultureInfo.InvariantCulture);
+            OpacityModeCombo.SelectedIndex = cfg.OpacityInputMode == OpacityMode.Opacity100To5 ? 1 : 0;
+            AppendPercentCheck.IsChecked = cfg.AppendPercentToTransparency;
+            MarkerFillPxPerUnitInput.Text = Math.Clamp(cfg.MarkerFillPixelsPerUnit, 0.5, 100.0).ToString("0.##", CultureInfo.InvariantCulture);
+
+            string fmt = _brushSizeDecimals == 0 ? "0" : (_brushSizeDecimals == 1 ? "0.0" : "0.00");
+            TierSizeFillInput.Text = Math.Clamp(cfg.TierSizeMarkerFill, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspFillInput.Text = Math.Clamp(cfg.TierTranspMarkerFill, 0, 95).ToString(CultureInfo.InvariantCulture);
+            TierSizeMacroInput.Text = Math.Clamp(cfg.TierSizeMacro, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspMacroInput.Text = Math.Clamp(cfg.TierTranspMacro, 0, 95).ToString(CultureInfo.InvariantCulture);
+            TierSizeMidInput.Text = Math.Clamp(cfg.TierSizeSecondary, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspMidInput.Text = Math.Clamp(cfg.TierTranspSecondary, 0, 95).ToString(CultureInfo.InvariantCulture);
+            TierSizeMicroInput.Text = Math.Clamp(cfg.TierSizeMicro, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspMicroInput.Text = Math.Clamp(cfg.TierTranspMicro, 0, 95).ToString(CultureInfo.InvariantCulture);
+            TierSizeHatchInput.Text = Math.Clamp(cfg.TierSizeCrossHatch, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspHatchInput.Text = Math.Clamp(cfg.TierTranspCrossHatch, 0, 95).ToString(CultureInfo.InvariantCulture);
+            TierSizeGestureInput.Text = Math.Clamp(cfg.TierSizeGesture, _brushSizeMin, _brushSizeMax).ToString(fmt, CultureInfo.InvariantCulture);
+            TierTranspGestureInput.Text = Math.Clamp(cfg.TierTranspGesture, 0, 95).ToString(CultureInfo.InvariantCulture);
+            UpdateBrushBoxLabels();
+        }
+        finally
+        {
+            _applyingBrushPreset = false;
+        }
+
         ApplyDrawMode(cfg.Mode, announce: false);
 
         HumanizeContourFirstCheck.IsChecked = cfg.HumanizeContourFirst;
@@ -1191,6 +1292,224 @@ public partial class MainWindow : Window
             _isPickingHexBox = false;
             PickHexBoxButton.Content = "Quick Pick Hex Input Box";
         }
+        if (_isPickingSizeBox)
+        {
+            NativeInput.MouseClicked -= OnSizeBoxMouseClicked;
+            _isPickingSizeBox = false;
+            PickSizeBoxBtn.Content = "Pick Size Box";
+        }
+        if (_isPickingTranspBox)
+        {
+            NativeInput.MouseClicked -= OnTranspBoxMouseClicked;
+            _isPickingTranspBox = false;
+            PickTranspBoxBtn.Content = "Pick Transp Box";
+        }
+    }
+
+    private void UpdateBrushBoxLabels()
+    {
+        if (SizeBoxCoordsText is not null)
+        {
+            SizeBoxCoordsText.Text = _sizeBoxPos.HasValue
+                ? $"Size box: ({(int)MathF.Round(_sizeBoxPos.Value.X)}, {(int)MathF.Round(_sizeBoxPos.Value.Y)})"
+                : "Size box: not set";
+        }
+        if (TranspBoxCoordsText is not null)
+        {
+            TranspBoxCoordsText.Text = _transpBoxPos.HasValue
+                ? $"Transparency box: ({(int)MathF.Round(_transpBoxPos.Value.X)}, {(int)MathF.Round(_transpBoxPos.Value.Y)})"
+                : "Transparency box: not set";
+        }
+    }
+
+    private void ApplyBrushPreset(BrushAppPreset preset, bool announce)
+    {
+        _applyingBrushPreset = true;
+        try
+        {
+            if (preset == BrushAppPreset.FreeDrawDecimal)
+            {
+                _brushSizeMin = 0.05;
+                _brushSizeMax = 2.00;
+                _brushSizeDecimals = 2;
+                OpacityModeCombo.SelectedIndex = 0;
+                AppendPercentCheck.IsChecked = false;
+                MarkerFillPxPerUnitInput.Text = "28";
+                TierSizeFillInput.Text = "0.50";
+                TierTranspFillInput.Text = "0";
+                TierSizeMacroInput.Text = "0.25";
+                TierTranspMacroInput.Text = "0";
+                TierSizeMidInput.Text = "0.20";
+                TierTranspMidInput.Text = "0";
+                TierSizeMicroInput.Text = "0.10";
+                TierTranspMicroInput.Text = "0";
+                TierSizeHatchInput.Text = "0.12";
+                TierTranspHatchInput.Text = "55";
+                TierSizeGestureInput.Text = "0.15";
+                TierTranspGestureInput.Text = "75";
+                if (announce) SetStatus("Brush Preset: Free Draw! (0.05-2.00 thickness, 0-95% transparency, 28 px/unit).");
+            }
+            else if (preset == BrushAppPreset.ArtAppPixels)
+            {
+                _brushSizeMin = 1.0;
+                _brushSizeMax = 100.0;
+                _brushSizeDecimals = 1;
+                OpacityModeCombo.SelectedIndex = 1;
+                AppendPercentCheck.IsChecked = false;
+                MarkerFillPxPerUnitInput.Text = "1";
+                TierSizeFillInput.Text = "14.0";
+                TierTranspFillInput.Text = "0";
+                TierSizeMacroInput.Text = "4.0";
+                TierTranspMacroInput.Text = "0";
+                TierSizeMidInput.Text = "3.0";
+                TierTranspMidInput.Text = "0";
+                TierSizeMicroInput.Text = "1.5";
+                TierTranspMicroInput.Text = "0";
+                TierSizeHatchInput.Text = "2.0";
+                TierTranspHatchInput.Text = "55";
+                TierSizeGestureInput.Text = "2.0";
+                TierTranspGestureInput.Text = "75";
+                if (announce) SetStatus("Brush Preset: Art App (1-100 px, Opacity 100-5, 1 px/unit).");
+            }
+            else if (announce)
+            {
+                SetStatus("Brush Preset: Custom — keeping your current brush values.");
+            }
+        }
+        finally
+        {
+            _applyingBrushPreset = false;
+        }
+    }
+
+    private void OnPickSizeBoxClick(object? sender, RoutedEventArgs e)
+    {
+        if (_isPickingSizeBox)
+        {
+            StopScreenPickers();
+            SetStatus("Cancelled Brush Size box pick.");
+            return;
+        }
+
+        StopScreenPickers();
+        _isPickingSizeBox = true;
+        PickSizeBoxBtn.Content = "Click Size Box...";
+        SetStatus("Left-click your game's Brush Thickness / Size text box (Right-click to cancel).");
+        NativeInput.MouseClicked += OnSizeBoxMouseClicked;
+    }
+
+    private void OnSizeBoxMouseClicked(object? sender, MouseHookEventArgs e)
+    {
+        if (e.Data.Button == SharpHook.Native.MouseButton.Button2)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                StopScreenPickers();
+                SetStatus("Cancelled Brush Size box pick.");
+            });
+            return;
+        }
+        if (e.Data.Button != SharpHook.Native.MouseButton.Button1) return;
+
+        int x = e.Data.X;
+        int y = e.Data.Y;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isPickingSizeBox || IsPointInsideMainWindow(x, y)) return;
+            StopScreenPickers();
+            _sizeBoxPos = new Vector2(x, y);
+            AutoBrushSizeCheck.IsChecked = true;
+            UpdateBrushBoxLabels();
+            SaveCurrentSettings();
+            SetStatus($"Brush Size box set @ ({x}, {y}) and Auto Size enabled!");
+        });
+    }
+
+    private void OnPickTranspBoxClick(object? sender, RoutedEventArgs e)
+    {
+        if (_isPickingTranspBox)
+        {
+            StopScreenPickers();
+            SetStatus("Cancelled Transparency box pick.");
+            return;
+        }
+
+        StopScreenPickers();
+        _isPickingTranspBox = true;
+        PickTranspBoxBtn.Content = "Click Transp Box...";
+        SetStatus("Left-click your game's Transparency / Opacity text box (Right-click to cancel).");
+        NativeInput.MouseClicked += OnTranspBoxMouseClicked;
+    }
+
+    private void OnTranspBoxMouseClicked(object? sender, MouseHookEventArgs e)
+    {
+        if (e.Data.Button == SharpHook.Native.MouseButton.Button2)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                StopScreenPickers();
+                SetStatus("Cancelled Transparency box pick.");
+            });
+            return;
+        }
+        if (e.Data.Button != SharpHook.Native.MouseButton.Button1) return;
+
+        int x = e.Data.X;
+        int y = e.Data.Y;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isPickingTranspBox || IsPointInsideMainWindow(x, y)) return;
+            StopScreenPickers();
+            _transpBoxPos = new Vector2(x, y);
+            AutoTransparencyCheck.IsChecked = true;
+            UpdateBrushBoxLabels();
+            SaveCurrentSettings();
+            SetStatus($"Transparency box set @ ({x}, {y}) and Auto Transparency enabled!");
+        });
+    }
+
+    private async Task TestSizeBoxAsync()
+    {
+        if (!_sizeBoxPos.HasValue)
+        {
+            SetStatus("Click 'Pick Size Box' first before testing.", isWarning: true);
+            return;
+        }
+        if (StrokeEngine.IsRunning) return;
+
+        var draw = ReadDrawSettings();
+        string formatted = BrushToolHelper.FormatBrushSize(draw.TierSizeSecondary, draw.BrushSizeMin, draw.BrushSizeMax, draw.BrushSizeDecimals);
+        SetStatus($"Testing Size box @ ({(int)_sizeBoxPos.Value.X}, {(int)_sizeBoxPos.Value.Y}) -> '{formatted}'...");
+        var pos = _sizeBoxPos.Value;
+        await Task.Run(async () =>
+        {
+            NativeInput.FocusWindowAt((int)pos.X, (int)pos.Y);
+            await NativeInput.WaitMs(80);
+            await BrushToolHelper.ExecuteNumericBoxSwitchAsync(pos, formatted, draw.BrushSwitchDelayMs, isHumanize: false, strength: 0.5, rng: null);
+        });
+        SetStatus($"Sent test brush size '{formatted}' to ({(int)pos.X}, {(int)pos.Y}).");
+    }
+
+    private async Task TestTranspBoxAsync()
+    {
+        if (!_transpBoxPos.HasValue)
+        {
+            SetStatus("Click 'Pick Transp Box' first before testing.", isWarning: true);
+            return;
+        }
+        if (StrokeEngine.IsRunning) return;
+
+        var draw = ReadDrawSettings();
+        string formatted = BrushToolHelper.FormatTransparency(draw.TierTranspCrossHatch, draw.OpacityInputMode, draw.MaxTransparencyPct, draw.AppendPercentToTransparency);
+        SetStatus($"Testing Transp box @ ({(int)_transpBoxPos.Value.X}, {(int)_transpBoxPos.Value.Y}) -> '{formatted}'...");
+        var pos = _transpBoxPos.Value;
+        await Task.Run(async () =>
+        {
+            NativeInput.FocusWindowAt((int)pos.X, (int)pos.Y);
+            await NativeInput.WaitMs(80);
+            await BrushToolHelper.ExecuteNumericBoxSwitchAsync(pos, formatted, draw.BrushSwitchDelayMs, isHumanize: false, strength: 0.5, rng: null);
+        });
+        SetStatus($"Sent test transparency '{formatted}' to ({(int)pos.X}, {(int)pos.Y}).");
     }
 
     private void OnPickSwatchesClick(object? sender, RoutedEventArgs e)
@@ -1404,6 +1723,17 @@ public partial class MainWindow : Window
         int undoRealismPct = int.TryParse(HumanizeUndoRealismInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ur)
             ? Math.Clamp(ur, 0, 10) : 0;
 
+        int brushSwitchMs = int.TryParse(BrushSwitchDelayInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bsd)
+            ? Math.Clamp(bsd, 50, 1500) : 180;
+        double pxPerUnit = double.TryParse(MarkerFillPxPerUnitInput.Text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var ppu)
+            ? Math.Clamp(ppu, 0.5, 100.0) : 28.0;
+        double ParseTierSize(TextBox box, double fallback) =>
+            double.TryParse(box.Text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
+                ? Math.Clamp(v, _brushSizeMin, _brushSizeMax) : Math.Clamp(fallback, _brushSizeMin, _brushSizeMax);
+        int ParseTierTransp(TextBox box, int fallback) =>
+            int.TryParse(box.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)
+                ? Math.Clamp(v, 0, 95) : Math.Clamp(fallback, 0, 95);
+
         return new DrawSettings
         {
             Algorithm = (DrawAlgorithm)Math.Clamp(AlgorithmCombo.SelectedIndex, 0, 2),
@@ -1416,6 +1746,31 @@ public partial class MainWindow : Window
             HumanizeHatchDensity = hatchDensity,
             HumanizeUndoRealismPct = undoRealismPct,
             HumanizeGesturePass = HumanizeGesturePassCheck.IsChecked == true,
+            AutoBrushSizeEnabled = AutoBrushSizeCheck.IsChecked == true,
+            AutoTransparencyEnabled = AutoTransparencyCheck.IsChecked == true,
+            SizeBoxPosition = _sizeBoxPos,
+            TransparencyBoxPosition = _transpBoxPos,
+            BrushSwitchDelayMs = brushSwitchMs,
+            BrushPreset = (BrushAppPreset)Math.Clamp(BrushPresetCombo.SelectedIndex, 0, 2),
+            BrushSizeMin = _brushSizeMin,
+            BrushSizeMax = _brushSizeMax,
+            BrushSizeDecimals = _brushSizeDecimals,
+            OpacityInputMode = OpacityModeCombo.SelectedIndex == 1 ? OpacityMode.Opacity100To5 : OpacityMode.Transparency0To95,
+            MaxTransparencyPct = 95,
+            AppendPercentToTransparency = AppendPercentCheck.IsChecked == true,
+            MarkerFillPixelsPerUnit = pxPerUnit,
+            TierSizeMarkerFill = ParseTierSize(TierSizeFillInput, 0.50),
+            TierTranspMarkerFill = ParseTierTransp(TierTranspFillInput, 0),
+            TierSizeMacro = ParseTierSize(TierSizeMacroInput, 0.25),
+            TierTranspMacro = ParseTierTransp(TierTranspMacroInput, 0),
+            TierSizeSecondary = ParseTierSize(TierSizeMidInput, 0.20),
+            TierTranspSecondary = ParseTierTransp(TierTranspMidInput, 0),
+            TierSizeMicro = ParseTierSize(TierSizeMicroInput, 0.10),
+            TierTranspMicro = ParseTierTransp(TierTranspMicroInput, 0),
+            TierSizeCrossHatch = ParseTierSize(TierSizeHatchInput, 0.12),
+            TierTranspCrossHatch = ParseTierTransp(TierTranspHatchInput, 55),
+            TierSizeGesture = ParseTierSize(TierSizeGestureInput, 0.15),
+            TierTranspGesture = ParseTierTransp(TierTranspGestureInput, 75),
             HumanizeContourFirst = HumanizeContourFirstCheck.IsChecked == true,
             HumanizeOvershoot = HumanizeOvershootCheck.IsChecked == true,
             HumanizeMinContourLength = minContourLen,
