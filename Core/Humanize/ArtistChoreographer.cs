@@ -241,7 +241,17 @@ public static class ArtistChoreographer
         for (int i = 0; i < n; i++)
             samples[i] = SampleStrokePoints(items[i].Points, maxSamples: 8);
 
-        // 1. Build stroke proximity graph via Union-Find (<= 18 px local neighborhood)
+        // Scale anatomical zone diameter proportionally to foreground dimensions so full heads/faces stay
+        // intact inside Zone 1 on 600+ px canvases (~156-197 px) while small figures keep a 90 px floor.
+        float minSide = MathF.Min(fgWidth, fgHeight);
+        float maxSide = MathF.Max(fgWidth, fgHeight);
+        float rawZone = minSide >= 240f
+            ? MathF.Max(minSide * 0.30f, maxSide * 0.24f)
+            : minSide * 0.30f;
+        float zoneSizePx = Math.Clamp(rawZone, 90f, 240f);
+
+        // 1. Build stroke proximity graph via Union-Find (scale-adaptive local neighborhood so interior
+        // facial features inside a large head stay united with the head outline while separate figures stay apart)
         var parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
 
@@ -262,8 +272,8 @@ public static class ArtistChoreographer
             if (ra != rb) parent[ra] = rb;
         }
 
-        const float neighborhoodDist = 18f;
-        const float neighborhoodDistSq = neighborhoodDist * neighborhoodDist;
+        float neighborhoodDist = Math.Clamp(zoneSizePx * 0.30f, 18f, 56f);
+        float neighborhoodDistSq = neighborhoodDist * neighborhoodDist;
 
         for (int i = 0; i < n; i++)
         {
@@ -312,7 +322,7 @@ public static class ArtistChoreographer
             }
         }
 
-        // Split huge connected masses (> 18 strokes or bbox span > 110 px) into cohesive ~90x90 px anatomical sub-zones
+        // Split huge connected masses into cohesive scale-adaptive anatomical sub-zones
         var zones = new List<List<int>>(compMap.Count * 2);
         var zoneCompIds = new List<int>(compMap.Count * 2);
         foreach (var kv in compMap)
@@ -330,12 +340,12 @@ public static class ArtistChoreographer
                 if (bMaxs[idx].Y > cMaxY) cMaxY = bMaxs[idx].Y;
             }
 
-            float compSpan = Vector2.Distance(new Vector2(cMinX, cMinY), new Vector2(cMaxX, cMaxY));
-            if (comp.Count > 18 || (comp.Count >= 4 && compSpan > 110f))
+            float compMaxSide = MathF.Max(cMaxX - cMinX, cMaxY - cMinY);
+            if (comp.Count > 24 || (comp.Count >= 4 && compMaxSide > zoneSizePx * 1.18f))
             {
-                int kCount = (int)Math.Ceiling(comp.Count / 14.0);
-                int kSpan = (int)Math.Ceiling(compSpan / 92.0);
-                int k = Math.Clamp(Math.Max(kCount, kSpan), 2, Math.Min(comp.Count, 14));
+                int kCount = (int)Math.Ceiling(comp.Count / 26.0);
+                int kSpan = Math.Max(2, (int)Math.Ceiling(compMaxSide / (zoneSizePx * 1.05f)));
+                int k = Math.Clamp(Math.Max(kCount, kSpan), 2, Math.Min(comp.Count, 12));
 
                 var compCentroids = new Vector2[comp.Count];
                 for (int i = 0; i < comp.Count; i++)
@@ -544,7 +554,7 @@ public static class ArtistChoreographer
                 float denom = zList.Count + 1f;
                 zoneInk[z] = inkAcc / denom;
                 zoneDetail[z] = detAcc / denom;
-                zoneCompact[z] = zList.Count / MathF.Max(18f, zoneBboxSpans[z]);
+                zoneCompact[z] = zList.Count >= 2 ? (zList.Count / MathF.Max(24f, zoneBboxSpans[z])) : 0f;
 
                 if (zoneInk[z] > maxZoneInk) maxZoneInk = zoneInk[z];
                 if (zoneDetail[z] > maxZoneDetail) maxZoneDetail = zoneDetail[z];
@@ -577,8 +587,67 @@ public static class ArtistChoreographer
             focalTarget = zoneCenters[firstZone];
         }
 
+        // Keep an intact head/face contour united with all of its interior/rim features inside Zone 1:
+        // if firstZone's longest outer contour fits within a single zone bbox, absorb strokes of the
+        // same connected component whose centroids fall inside that outer contour's bounding box.
+        if (zoneCount > 1 && zones[firstZone].Count > 0)
+        {
+            var fz = zones[firstZone];
+            int anchorIdx = fz[0];
+            float bestAnchorLen = items[anchorIdx].ArcLength;
+            for (int i = 1; i < fz.Count; i++)
+            {
+                int cand = fz[i];
+                if (items[cand].ArcLength > bestAnchorLen)
+                {
+                    bestAnchorLen = items[cand].ArcLength;
+                    anchorIdx = cand;
+                }
+            }
+
+            float bw = bMaxs[anchorIdx].X - bMins[anchorIdx].X;
+            float bh = bMaxs[anchorIdx].Y - bMins[anchorIdx].Y;
+            float anchorMaxSide = MathF.Max(bw, bh);
+            float maxAbsorbSide = zoneSizePx * 1.15f;
+
+            if (anchorMaxSide >= 24f && anchorMaxSide <= maxAbsorbSide)
+            {
+                Vector2 boxMin = new(bMins[anchorIdx].X - 4f, bMins[anchorIdx].Y - 4f);
+                Vector2 boxMax = new(bMaxs[anchorIdx].X + 4f, bMaxs[anchorIdx].Y + 4f);
+                int firstComp = zoneCompIds[firstZone];
+
+                for (int z = 0; z < zoneCount; z++)
+                {
+                    if (z == firstZone || zoneCompIds[z] != firstComp) continue;
+                    var other = zones[z];
+                    for (int i = other.Count - 1; i >= 0; i--)
+                    {
+                        int sIdx = other[i];
+                        Vector2 c = centroids[sIdx];
+                        float sbMax = MathF.Max(bMaxs[sIdx].X - bMins[sIdx].X, bMaxs[sIdx].Y - bMins[sIdx].Y);
+                        if (sbMax <= maxAbsorbSide &&
+                            c.X >= boxMin.X && c.X <= boxMax.X &&
+                            c.Y >= boxMin.Y && c.Y <= boxMax.Y)
+                        {
+                            other.RemoveAt(i);
+                            fz.Add(sIdx);
+                            var sp = samples[sIdx];
+                            int stp = Math.Max(1, sp.Length / 4);
+                            for (int p = 0; p < sp.Length; p += stp)
+                                zoneSamples[firstZone].Add(sp[p]);
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Connected Outward Growth: always advance to the unvisited zone closest to already-drawn strokes
         var zoneUsed = new bool[zoneCount];
+        for (int z = 0; z < zoneCount; z++)
+        {
+            if (zones[z].Count == 0)
+                zoneUsed[z] = true;
+        }
         var zoneOrder = new List<int>(zoneCount) { firstZone };
         zoneUsed[firstZone] = true;
 
@@ -629,7 +698,9 @@ public static class ArtistChoreographer
             result.AddRange(gestureStrokes);
         }
 
-        // 4. Local Big Shapes -> Small Shapes Inside Each Zone
+        // 4. Local Outer-Shape-First (Long Structural Contours -> Medium Features -> Tiny Accents) Inside Each Zone
+        float macroMinLen = MathF.Max(22f, zoneSizePx * 0.14f);
+        const float mediumMinLen = 8.0f;
         int nextClusterId = 1;
         Vector2? prevCursor = null;
 
@@ -640,36 +711,27 @@ public static class ArtistChoreographer
             int zCount = zIndices.Count;
             if (zCount == 0) continue;
 
-            // Rank strokes locally within this zone by ImportanceScore & ArcLength
+            // Rank strokes locally within this zone by ArcLength first so full outer silhouettes appear immediately
             var localRanked = zIndices
-                .OrderByDescending(idx => items[idx].ImportanceScore)
-                .ThenByDescending(idx => items[idx].ArcLength)
+                .OrderByDescending(idx => items[idx].ArcLength)
+                .ThenByDescending(idx => items[idx].ImportanceScore)
                 .ToArray();
 
-            int localMacroCount = Math.Max(1, (int)Math.Round(zCount * 0.25));
-            if (localMacroCount > zCount) localMacroCount = zCount;
-
-            int localRem = zCount - localMacroCount;
-            int localMicroCount = localRem >= 2
-                ? Math.Clamp((int)Math.Round(zCount * 0.30), 1, localRem - 1)
-                : (zCount == 3 ? 1 : 0);
-            int localSecondaryCount = zCount - localMacroCount - localMicroCount;
-
-            var localMacro = new List<HumanStroke>(localMacroCount);
-            var localSecondary = new List<HumanStroke>(localSecondaryCount);
-            var localMicro = new List<HumanStroke>(localMicroCount);
+            var localMacro = new List<HumanStroke>();
+            var localSecondary = new List<HumanStroke>();
+            var localMicro = new List<HumanStroke>();
 
             for (int r = 0; r < zCount; r++)
             {
                 var st = items[localRanked[r]];
-                if (r < localMacroCount)
+                if (st.ArcLength >= macroMinLen)
                 {
                     st.Tier = StrokeTier.MacroStructure;
                     st.SpeedMultiplier = 1.05;
                     st.AllowOvershoot = true;
                     localMacro.Add(st);
                 }
-                else if (r < localMacroCount + localSecondaryCount)
+                else if (st.ArcLength >= mediumMinLen)
                 {
                     st.Tier = StrokeTier.SecondaryRegion;
                     st.SpeedMultiplier = 1.00;
@@ -685,9 +747,42 @@ public static class ArtistChoreographer
                 }
             }
 
+            // If no stroke in a small zone reaches macroMinLen, promote the top 25% longest strokes so it still leads with structure
+            if (localMacro.Count == 0 && zCount > 0)
+            {
+                int promote = Math.Max(1, (int)Math.Round(zCount * 0.25));
+                localSecondary.Clear();
+                localMicro.Clear();
+                for (int r = 0; r < zCount; r++)
+                {
+                    var st = items[localRanked[r]];
+                    if (r < promote)
+                    {
+                        st.Tier = StrokeTier.MacroStructure;
+                        st.SpeedMultiplier = 1.05;
+                        st.AllowOvershoot = true;
+                        localMacro.Add(st);
+                    }
+                    else if (st.ArcLength >= mediumMinLen)
+                    {
+                        st.Tier = StrokeTier.SecondaryRegion;
+                        st.SpeedMultiplier = 1.00;
+                        st.AllowOvershoot = true;
+                        localSecondary.Add(st);
+                    }
+                    else
+                    {
+                        st.Tier = StrokeTier.MicroDetail;
+                        st.SpeedMultiplier = 0.82;
+                        st.AllowOvershoot = false;
+                        localMicro.Add(st);
+                    }
+                }
+            }
+
             int cid = nextClusterId++;
 
-            // Order local Macro -> Secondary -> Micro contiguously, chaining from prevCursor
+            // Order local Macro (longest outer contour first -> touching neighbors) -> Secondary -> Micro contiguously
             if (localMacro.Count > 0)
             {
                 var orderedMacro = OrderClusterStrokes(
@@ -698,7 +793,8 @@ public static class ArtistChoreographer
                     rand,
                     startFromFocal: prevCursor is null,
                     previousCursor: prevCursor,
-                    focalAnchor: focalTarget);
+                    focalAnchor: focalTarget,
+                    startLongestFirst: true);
 
                 for (int i = 0; i < orderedMacro.Count; i++)
                     orderedMacro[i].RegionClusterId = cid;
@@ -1141,7 +1237,8 @@ public static class ArtistChoreographer
         Random rand,
         bool startFromFocal,
         Vector2? previousCursor = null,
-        Vector2? focalAnchor = null)
+        Vector2? focalAnchor = null,
+        bool startLongestFirst = false)
     {
         int n = group.Count;
         if (n == 0)
@@ -1167,7 +1264,64 @@ public static class ArtistChoreographer
 
         // Choose starting stroke
         int firstIdx = 0;
-        if (previousCursor.HasValue)
+        if (startLongestFirst)
+        {
+            // For outer structural contours: chain directly if touching previousCursor (<= 14 px),
+            // otherwise always launch with the longest outer structural contour in this zone.
+            bool chainedFromCursor = false;
+            if (previousCursor.HasValue)
+            {
+                Vector2 cur = previousCursor.Value;
+                float bestD = 14f * 14f;
+                for (int i = 0; i < n; i++)
+                {
+                    float d0 = Vector2.DistanceSquared(cur, list[i].Points[0]);
+                    float d1 = Vector2.DistanceSquared(cur, list[i].Points[^1]);
+                    float d = MathF.Min(d0, d1);
+                    if (d <= bestD)
+                    {
+                        bestD = d;
+                        firstIdx = i;
+                        chainedFromCursor = true;
+                    }
+                }
+            }
+
+            if (!chainedFromCursor)
+            {
+                if (startFromFocal && focalAnchor.HasValue)
+                {
+                    Vector2 anchor = focalAnchor.Value;
+                    float bestScore = float.MinValue;
+                    for (int i = 0; i < n; i++)
+                    {
+                        Vector2 ctr = HumanStrokeGeometry.ComputeCentroid(list[i].Points);
+                        float score = list[i].ArcLength - 1.25f * Vector2.Distance(ctr, anchor) + list[i].ImportanceScore * 15f;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            firstIdx = i;
+                        }
+                    }
+                }
+                else
+                {
+                    float bestLen = -1f;
+                    float bestImp = -1f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (list[i].ArcLength > bestLen + 0.5f ||
+                            (MathF.Abs(list[i].ArcLength - bestLen) <= 0.5f && list[i].ImportanceScore > bestImp))
+                        {
+                            bestLen = list[i].ArcLength;
+                            bestImp = list[i].ImportanceScore;
+                            firstIdx = i;
+                        }
+                    }
+                }
+            }
+        }
+        else if (previousCursor.HasValue)
         {
             Vector2 cur = previousCursor.Value;
             float bestD = float.MaxValue;
@@ -1258,8 +1412,11 @@ public static class ArtistChoreographer
 
             float maxLocal = MathF.Max(36f, d0 * 2.2f);
             int candCount = 1;
-            if (idx1 >= 0 && d1 <= maxLocal) candCount = 2;
-            if (candCount == 2 && idx2 >= 0 && d2 <= maxLocal) candCount = 3;
+            if (!(startLongestFirst && d0 <= 18f))
+            {
+                if (idx1 >= 0 && d1 <= maxLocal) candCount = 2;
+                if (candCount == 2 && idx2 >= 0 && d2 <= maxLocal) candCount = 3;
+            }
 
             int slot = PickWeightedSlot(candCount, strength, rand);
             int chosenIdx = slot == 0 ? idx0 : (slot == 1 ? idx1 : idx2);

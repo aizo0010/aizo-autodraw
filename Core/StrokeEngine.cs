@@ -1210,7 +1210,7 @@ public static class StrokeEngine
         canvas.DrawLine(px, py + radius * 0.45f, px, py + arm, pinPaint);
         canvas.DrawCircle(px, py, 2.2f * scale, dotPaint);
 
-        // Compact "Start" badge pill beside crosshair
+        // Compact "START" badge pill beside crosshair
         float fontSize = 10.5f * scale;
         using var textPaint = new SKPaint
         {
@@ -1219,7 +1219,7 @@ public static class StrokeEngine
             IsAntialias = true,
             FakeBoldText = true
         };
-        float textW = textPaint.MeasureText("Start");
+        float textW = textPaint.MeasureText("START");
         float padX = 5f * scale;
         float pillW = textW + padX * 2f;
         float pillH = fontSize + 6f * scale;
@@ -1244,7 +1244,7 @@ public static class StrokeEngine
         var pillRect = new SKRect(pillX, pillY, pillX + pillW, pillY + pillH);
         canvas.DrawRoundRect(pillRect, 4f * scale, 4f * scale, pillBg);
         canvas.DrawRoundRect(pillRect, 4f * scale, 4f * scale, pillBorder);
-        canvas.DrawText("Start", pillX + padX, pillY + pillH - 4f * scale, textPaint);
+        canvas.DrawText("START", pillX + padX, pillY + pillH - 4f * scale, textPaint);
     }
 
     private static List<List<Vector2>> ExtractHumanizeRawChains(
@@ -1386,7 +1386,8 @@ public static class StrokeEngine
     {
         int width = thinMask.GetLength(0);
         int height = thinMask.GetLength(1);
-        var chains = LineartExtractor.ExtractCenterlineSkeleton(thinMask, minContourLength: 1);
+        int skelMinLen = Math.Clamp(settings.HumanizeMinContourLength, 2, 10);
+        var chains = LineartExtractor.ExtractCenterlineSkeleton(thinMask, minContourLength: skelMinLen);
 
         if (settings.SmartStitchStrokes && chains.Count > 1)
         {
@@ -1394,8 +1395,19 @@ public static class StrokeEngine
             chains = StitchTinyStrokes(chains, gapPx, maxCombinedPoints: 240);
         }
 
-        // Preserve any tiny 1-3 px isolated eye dots / pixels that Zhang-Suen thinning may have erased
+        // Stamp a realistic circular brush footprint around every skeleton centerline so 1-2 px side-edge
+        // crumbs along 3-4 px lines are NOT emitted as separate Pt 1/1 or Pt 2/2 strokes, while preserving
+        // genuinely isolated 1-3 px dots (like standalone eye pupils) >= 4 px clear of existing strokes.
+        double estLineBrushPx = settings.AutoBrushSizeEnabled
+            ? Math.Clamp(settings.TierSizeSecondary, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
+            : 4.0;
+        int hitRadius = Math.Clamp((int)Math.Ceiling(estLineBrushPx * 0.5), 2, 5);
+        int hitRadiusSq = hitRadius * hitRadius;
+        const int isolatedRadius = 4;
+        const int isolatedRadiusSq = isolatedRadius * isolatedRadius;
+
         var hit = new byte[width, height];
+        var nearSkeleton = new byte[width, height];
         for (int c = 0; c < chains.Count; c++)
         {
             var pts = chains[c];
@@ -1404,15 +1416,22 @@ public static class StrokeEngine
             {
                 int px = Math.Clamp((int)MathF.Round(pts[i].X), 0, width - 1);
                 int py = Math.Clamp((int)MathF.Round(pts[i].Y), 0, height - 1);
-                for (int oy = -2; oy <= 2; oy++)
+
+                int stampR = Math.Max(hitRadius, isolatedRadius);
+                for (int oy = -stampR; oy <= stampR; oy++)
                 {
                     int ny = py + oy;
                     if (ny < 0 || ny >= height) continue;
-                    for (int ox = -2; ox <= 2; ox++)
+                    int oy2 = oy * oy;
+                    for (int ox = -stampR; ox <= stampR; ox++)
                     {
                         int nx = px + ox;
-                        if (nx >= 0 && nx < width)
+                        if (nx < 0 || nx >= width) continue;
+                        int d2 = ox * ox + oy2;
+                        if (d2 <= hitRadiusSq)
                             hit[nx, ny] = 1;
+                        if (d2 <= isolatedRadiusSq)
+                            nearSkeleton[nx, ny] = 1;
                     }
                 }
             }
@@ -1432,13 +1451,41 @@ public static class StrokeEngine
 
         if (anyMissed)
         {
+            int minKeepLen = Math.Max(Math.Clamp(settings.HumanizeMinContourLength, 1, 50), 3);
             var missedChains = GenerateDfsStrokes(
                 missed,
-                minChunkPixels: Math.Max(1, settings.MinChunkPixels),
+                minChunkPixels: 1,
                 edgeOnly: false,
                 smartStitch: true,
                 maxStitchGapPx: Math.Max(2, Math.Clamp(settings.MaxStitchGapPx, 0, 4)));
-            chains.AddRange(missedChains);
+
+            for (int i = 0; i < missedChains.Count; i++)
+            {
+                var mc = missedChains[i];
+                if (mc is null || mc.Count == 0) continue;
+
+                if (mc.Count >= minKeepLen)
+                {
+                    chains.Add(mc);
+                    continue;
+                }
+
+                // Keep tiny < minKeepLen blobs ONLY when genuinely isolated (>= 4 px clear of every skeleton stroke)
+                bool isIsolated = true;
+                for (int p = 0; p < mc.Count; p++)
+                {
+                    int mx = Math.Clamp((int)MathF.Round(mc[p].X), 0, width - 1);
+                    int my = Math.Clamp((int)MathF.Round(mc[p].Y), 0, height - 1);
+                    if (nearSkeleton[mx, my] != 0)
+                    {
+                        isIsolated = false;
+                        break;
+                    }
+                }
+
+                if (isIsolated)
+                    chains.Add(mc);
+            }
         }
 
         return chains;
@@ -1493,13 +1540,177 @@ public static class StrokeEngine
         }
     }
 
+    private static List<HumanStroke> PruneAndMergeMicroFragments(List<HumanStroke> strokes, int minContourLength)
+    {
+        if (strokes is null || strokes.Count <= 1)
+            return strokes ?? new List<HumanStroke>();
+
+        int minLen = Math.Clamp(minContourLength, 1, 50);
+        float minMainArc = MathF.Max(2.5f, minLen - 0.5f);
+
+        var mainStrokes = new List<HumanStroke>(strokes.Count);
+        var microStrokes = new List<HumanStroke>();
+
+        for (int i = 0; i < strokes.Count; i++)
+        {
+            var st = strokes[i];
+            if (st?.Points is null || st.Points.Count == 0) continue;
+            float arc = st.ArcLength > 0f ? st.ArcLength : HumanStrokeGeometry.ComputeArcLength(st.Points);
+            st.ArcLength = arc;
+
+            if (st.Points.Count >= 3 && arc >= minMainArc)
+                mainStrokes.Add(st);
+            else
+                microStrokes.Add(st);
+        }
+
+        if (mainStrokes.Count == 0 || microStrokes.Count == 0)
+            return strokes;
+
+        const float cellSize = 4f;
+        var grid = new Dictionary<long, List<Vector2>>(mainStrokes.Count * 8);
+        static long CellKey(int cx, int cy) => ((long)cx << 32) | (uint)cy;
+
+        void AddPointToGrid(Vector2 p)
+        {
+            int cx = (int)MathF.Floor(p.X / cellSize);
+            int cy = (int)MathF.Floor(p.Y / cellSize);
+            long key = CellKey(cx, cy);
+            if (!grid.TryGetValue(key, out var bucket))
+            {
+                bucket = new List<Vector2>(8);
+                grid[key] = bucket;
+            }
+            bucket.Add(p);
+        }
+
+        for (int i = 0; i < mainStrokes.Count; i++)
+        {
+            var pts = mainStrokes[i].Points;
+            for (int p = 0; p < pts.Count; p++)
+                AddPointToGrid(pts[p]);
+        }
+
+        float MinDistSqToMain(Vector2 q)
+        {
+            int cx = (int)MathF.Floor(q.X / cellSize);
+            int cy = (int)MathF.Floor(q.Y / cellSize);
+            float best = float.MaxValue;
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (!grid.TryGetValue(CellKey(cx + dx, cy + dy), out var bucket))
+                    continue;
+                for (int b = 0; b < bucket.Count; b++)
+                {
+                    float d2 = Vector2.DistanceSquared(q, bucket[b]);
+                    if (d2 < best) best = d2;
+                }
+            }
+            return best;
+        }
+
+        const float isolatedClearSq = 3.8f * 3.8f;
+        const float mergeEndpointSq = 3.0f * 3.0f;
+
+        var keptIsolated = new List<HumanStroke>();
+
+        for (int i = 0; i < microStrokes.Count; i++)
+        {
+            var ms = microStrokes[i];
+            var mPts = ms.Points;
+
+            bool allClear = true;
+            for (int p = 0; p < mPts.Count; p++)
+            {
+                if (MinDistSqToMain(mPts[p]) < isolatedClearSq)
+                {
+                    allClear = false;
+                    break;
+                }
+            }
+
+            if (allClear)
+            {
+                keptIsolated.Add(ms);
+                continue;
+            }
+
+            if (mPts.Count >= 2 && ms.ArcLength >= 1.2f)
+            {
+                int bestMainIdx = -1;
+                int bestCase = 0;
+                float bestD2 = mergeEndpointSq;
+                Vector2 mStart = mPts[0];
+                Vector2 mEnd = mPts[^1];
+
+                for (int m = 0; m < mainStrokes.Count; m++)
+                {
+                    var host = mainStrokes[m];
+                    if (host.Points.Count >= 220) continue;
+
+                    Vector2 hStart = host.Points[0];
+                    Vector2 hEnd = host.Points[^1];
+
+                    float d0 = Vector2.DistanceSquared(hEnd, mStart);
+                    if (d0 <= bestD2) { bestD2 = d0; bestMainIdx = m; bestCase = 0; }
+
+                    float d1 = Vector2.DistanceSquared(hEnd, mEnd);
+                    if (d1 <= bestD2) { bestD2 = d1; bestMainIdx = m; bestCase = 1; }
+
+                    float d2 = Vector2.DistanceSquared(mEnd, hStart);
+                    if (d2 <= bestD2) { bestD2 = d2; bestMainIdx = m; bestCase = 2; }
+
+                    float d3 = Vector2.DistanceSquared(mStart, hStart);
+                    if (d3 <= bestD2) { bestD2 = d3; bestMainIdx = m; bestCase = 3; }
+                }
+
+                if (bestMainIdx >= 0)
+                {
+                    var host = mainStrokes[bestMainIdx];
+                    var toAdd = new List<Vector2>(mPts);
+                    if (bestCase == 0 || bestCase == 1)
+                    {
+                        if (bestCase == 1) toAdd.Reverse();
+                        int skip = Vector2.DistanceSquared(host.Points[^1], toAdd[0]) < 0.25f ? 1 : 0;
+                        for (int k = skip; k < toAdd.Count; k++)
+                        {
+                            host.Points.Add(toAdd[k]);
+                            AddPointToGrid(toAdd[k]);
+                        }
+                    }
+                    else
+                    {
+                        if (bestCase == 3) toAdd.Reverse();
+                        int take = Vector2.DistanceSquared(toAdd[^1], host.Points[0]) < 0.25f ? toAdd.Count - 1 : toAdd.Count;
+                        if (take > 0)
+                        {
+                            host.Points.InsertRange(0, toAdd.GetRange(0, take));
+                            for (int k = 0; k < take; k++)
+                                AddPointToGrid(toAdd[k]);
+                        }
+                    }
+                    host.ArcLength = HumanStrokeGeometry.ComputeArcLength(host.Points);
+                    continue;
+                }
+            }
+            // Redundant edge crumb within 3.8 px of a real stroke — dropped
+        }
+
+        if (keptIsolated.Count > 0)
+            mainStrokes.AddRange(keptIsolated);
+
+        return mainStrokes;
+    }
+
     private static List<HumanStroke> FitBoundaryChainsHighFidelity(
         IReadOnlyList<List<Vector2>> chains,
         byte[,] clampMask,
         double strength,
         double jitterScale,
         Random rng,
-        StrokeTier defaultTier)
+        StrokeTier defaultTier,
+        int minContourLength = 4)
     {
         var multiPt = new List<List<Vector2>>(chains.Count);
         var singlePt = new List<HumanStroke>();
@@ -1546,7 +1757,7 @@ public static class StrokeEngine
         if (singlePt.Count > 0)
             fitted.AddRange(singlePt);
 
-        return fitted;
+        return PruneAndMergeMicroFragments(fitted, minContourLength);
     }
 
     private static List<HumanStroke> BuildExactFillStrokesForMask(
@@ -1570,7 +1781,7 @@ public static class StrokeEngine
                 fillSourceMask,
                 scanlineStep: exactStep,
                 humanizeStrength: strength,
-                minStrokePoints: 1,
+                minStrokePoints: fillBrushDiameterPx >= 3.0 ? 3 : 1,
                 rng: rand,
                 fillBrushDiameterPx: fillBrushDiameterPx,
                 fillBrushSize: settings.TierSizeMarkerFill,
@@ -1615,10 +1826,72 @@ public static class StrokeEngine
             smartStitch: true,
             maxStitchGapPx: Math.Max(2, Math.Clamp(settings.MaxStitchGapPx, 0, 4)));
 
+        int minFbKeepLen = Math.Max(3, Math.Clamp(settings.HumanizeMinContourLength, 1, 50));
+        Dictionary<long, List<Vector2>>? plannedGrid = null;
+        static long FbCellKey(int cx, int cy) => ((long)cx << 32) | (uint)cy;
+
+        bool IsNearPlanned(Vector2 q, float maxDistSq)
+        {
+            if (plannedGrid is null)
+            {
+                plannedGrid = new Dictionary<long, List<Vector2>>(alreadyPlanned.Count * 8);
+                for (int s = 0; s < alreadyPlanned.Count; s++)
+                {
+                    var sPts = alreadyPlanned[s]?.Points;
+                    if (sPts is null) continue;
+                    for (int p = 0; p < sPts.Count; p++)
+                    {
+                        int gcx = (int)MathF.Floor(sPts[p].X / 4f);
+                        int gcy = (int)MathF.Floor(sPts[p].Y / 4f);
+                        long key = FbCellKey(gcx, gcy);
+                        if (!plannedGrid.TryGetValue(key, out var bkt))
+                        {
+                            bkt = new List<Vector2>(8);
+                            plannedGrid[key] = bkt;
+                        }
+                        bkt.Add(sPts[p]);
+                    }
+                }
+            }
+
+            int cx = (int)MathF.Floor(q.X / 4f);
+            int cy = (int)MathF.Floor(q.Y / 4f);
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (!plannedGrid.TryGetValue(FbCellKey(cx + dx, cy + dy), out var bkt))
+                    continue;
+                for (int b = 0; b < bkt.Count; b++)
+                {
+                    if (Vector2.DistanceSquared(q, bkt[b]) <= maxDistSq)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        const float crumbNearSq = 2.6f * 2.6f;
+
         for (int i = 0; i < fbChains.Count; i++)
         {
             var pts = fbChains[i];
             if (pts is null || pts.Count == 0) continue;
+
+            if (pts.Count < minFbKeepLen && alreadyPlanned.Count > 0)
+            {
+                bool touchesExisting = false;
+                for (int p = 0; p < pts.Count; p++)
+                {
+                    if (IsNearPlanned(pts[p], crumbNearSq))
+                    {
+                        touchesExisting = true;
+                        break;
+                    }
+                }
+                if (touchesExisting)
+                    continue;
+            }
+
             CsiCurveFitter.ClampPointsToMask(pts, fullMask);
             targetList.Add(new HumanStroke
             {
@@ -1659,10 +1932,12 @@ public static class StrokeEngine
         if (hasThin)
             outlineChains.AddRange(ExtractSinglePassThinChains(thinMask, settings));
 
+        byte[,]? thickBoundary = null;
         byte[,]? thickInterior = null;
         if (hasThick)
         {
-            var (thickBoundary, thickInt) = ArtisticFillEngine.SplitBoundaryAndInterior(thickMask);
+            var (tBound, thickInt) = ArtisticFillEngine.SplitBoundaryAndInterior(thickMask);
+            thickBoundary = tBound;
             thickInterior = thickInt;
             var thickChains = GenerateDfsStrokes(
                 thickBoundary,
@@ -1679,7 +1954,8 @@ public static class StrokeEngine
             strength,
             jitterScale,
             rand,
-            StrokeTier.SecondaryRegion);
+            StrokeTier.SecondaryRegion,
+            minContourLength: settings.HumanizeMinContourLength);
 
         var plan = ArtistChoreographer.ChoreographStrokes(
             fittedOutlines,
@@ -1713,18 +1989,20 @@ public static class StrokeEngine
                 maxClusterId = plan.Max(s => s.RegionClusterId);
         }
 
-        // Guarantee >= 96% pixel recall & 0% dropped micro-dots/pinholes without double-tracing 2-px thin lines
-        var (fullBoundary, _) = ArtisticFillEngine.SplitBoundaryAndInterior(mask);
-        AppendUncoveredFallbackStrokes(
-            plan,
-            mask,
-            fullBoundary,
-            plan,
-            settings,
-            fallbackTier: settings.HumanizeMarkerFill && thickInterior is not null && HasAnyActivePixel(thickInterior) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
-            clusterId: maxClusterId + 1,
-            targetLayerIndex: null,
-            allowAdjacentBoundaryCoverage: true);
+        // Guarantee >= 96% pixel recall on solid thick regions without re-tracing single-pass 3-px thin line edges
+        if (hasThick && thickBoundary is not null)
+        {
+            AppendUncoveredFallbackStrokes(
+                plan,
+                thickMask,
+                thickBoundary,
+                plan,
+                settings,
+                fallbackTier: settings.HumanizeMarkerFill && thickInterior is not null && HasAnyActivePixel(thickInterior) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
+                clusterId: maxClusterId + 1,
+                targetLayerIndex: null,
+                allowAdjacentBoundaryCoverage: true);
+        }
 
         return plan;
     }
@@ -1872,7 +2150,7 @@ public static class StrokeEngine
         {
             byte[,] mask = ScanMask(maskBitmap, isColorMask: false);
             var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
-            var fbFitted = FitBoundaryChainsHighFidelity(fallback, mask, strength, jitterScale, rand, StrokeTier.SecondaryRegion);
+            var fbFitted = FitBoundaryChainsHighFidelity(fallback, mask, strength, jitterScale, rand, StrokeTier.SecondaryRegion, minContourLength: 1);
             plan = ArtistChoreographer.ChoreographStrokes(
                 fbFitted,
                 maskBitmap.Width,
@@ -1961,7 +2239,8 @@ public static class StrokeEngine
                 strength,
                 jitterScale,
                 rand,
-                StrokeTier.SecondaryRegion);
+                StrokeTier.SecondaryRegion,
+                minContourLength: settings.HumanizeMinContourLength);
 
             lineart = ArtistChoreographer.ChoreographStrokes(
                 fittedInk,
@@ -1998,7 +2277,7 @@ public static class StrokeEngine
                 inkFills.AddRange(ArtistChoreographer.ClusterStrokesSpatially(intCsi, canvasW, canvasH, strength, ref nextCid, rand));
             }
 
-            // Ensure >= 96% recall on ink layer (no pinholes, dropped 2-px dots, or missing 2-px border rows)
+            // Ensure >= 96% recall on color-layer ink borders (e.g., 2-px cel-shaded borders)
             var (inkFullBoundary, _) = ArtisticFillEngine.SplitBoundaryAndInterior(inkMask);
             var combinedInkCheck = new List<HumanStroke>(lineart.Count + inkFills.Count);
             combinedInkCheck.AddRange(lineart);

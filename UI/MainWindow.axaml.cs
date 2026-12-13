@@ -170,7 +170,11 @@ public partial class MainWindow : Window
                     ? new Cursor(StandardCursorType.Cross)
                     : Cursor.Default;
             if (PinStartModeCheck.IsChecked == true)
-                SetStatus("Pin Start ON — left-click anywhere on the preview image to set the exact Humanize starting point.");
+            {
+                SetStatus(!_humanizeStartPinNorm.HasValue
+                    ? "Pin Start active — click anywhere on the preview image (e.g., on the face) to place the start pin!"
+                    : "Pin Start active — click anywhere on the preview image to move the start pin, or right-click to reset.");
+            }
         };
         PreviewCanvasPanel.PointerPressed += OnPreviewCanvasPointerPressed;
 
@@ -1291,7 +1295,7 @@ public partial class MainWindow : Window
 
         int pxX = (int)MathF.Round(normX * Math.Max(1, _resizedBitmap.Width - 1));
         int pxY = (int)MathF.Round(normY * Math.Max(1, _resizedBitmap.Height - 1));
-        if (_drawMode == DrawMode.Humanize)
+        if (_drawMode == DrawMode.Humanize || _monoProcessedBitmap is not null || _autoColorResult is not null)
             ProcessCurrentImage(showErrors: false);
         SetStatus($"Pinned start point @ ({pxX}, {pxY}) — Humanize will start here! Click 'Auto Start' to reset.");
     }

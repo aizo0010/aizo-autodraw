@@ -56,6 +56,51 @@ public static class ArtisticFillEngine
             return (thinMask, thickMask);
 
         byte[,] eroded = ErodeByRadius(fullMask, width, height, radius: 2);
+
+        // Keep only genuine solid filled areas (>= 36 eroded core pixels, i.e., >= ~10x10 px solid regions)
+        // so 3-4 px curved/angled lines and intersections don't spawn tiny 5x5 thickMask holes & Pt 2/2 marker crumbs.
+        const int minCorePixels = 36;
+        var visited = new bool[width, height];
+        var compPixels = new List<(int X, int Y)>(64);
+        var queue = new Queue<(int X, int Y)>(64);
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (eroded[x, y] == 0 || visited[x, y]) continue;
+            compPixels.Clear();
+            queue.Clear();
+            visited[x, y] = true;
+            queue.Enqueue((x, y));
+
+            while (queue.Count > 0)
+            {
+                var (cx, cy) = queue.Dequeue();
+                compPixels.Add((cx, cy));
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    int ny = cy + dy;
+                    if (ny < 0 || ny >= height) continue;
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = cx + dx;
+                        if (nx < 0 || nx >= width) continue;
+                        if (eroded[nx, ny] != 0 && !visited[nx, ny])
+                        {
+                            visited[nx, ny] = true;
+                            queue.Enqueue((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            if (compPixels.Count < minCorePixels)
+            {
+                for (int i = 0; i < compPixels.Count; i++)
+                    eroded[compPixels[i].X, compPixels[i].Y] = 0;
+            }
+        }
+
         byte[,] opened = DilateByRadius(eroded, width, height, radius: 2);
 
         for (int y = 0; y < height; y++)
