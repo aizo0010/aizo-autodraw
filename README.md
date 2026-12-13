@@ -11,6 +11,11 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
+- **Smart Pencil Sketch Processing & Live Preview (`v2.6`)**
+  - **Adaptive Sketch (Pencil) Mode:** Uses 2D integral-image paper normalization + local adaptive thresholding to capture faint pencil lines and subtle shading while keeping solid dark areas 100% solid and white paper clean, with **1-px Dust Denoising** and one-click **Auto-Otsu** threshold tuning.
+  - **Photo to Lineart (XDoG) & Downscale Sketch Sharpening:** Convert full photos into crisp ink outlines via separable Gaussian XDoG, and keep thin 1-px pencil strokes sharp when downscaling (`Fit 300px` / resize slider) with a light 3×3 unsharp mask.
+  - **2-Tone Pencil Depth:** Splits light vs. bold pencil strokes when Auto Transparency is active — drawing faint graphite under-lines first and bold dark ink solid on top.
+  - **White Paper + 25% Ghost Preview & 120 ms Live Refresh:** Toggle between crisp **White Paper** graphite preview and tier-colored preview, overlay the original reference at **25% Ghost** opacity to verify every detail, and watch the preview update live (~120 ms debounced) as you drag sliders or switch modes.
 - **Two Drawing Modes: Bot & Pixel-Faithful Artist Humanize (`v2.5`)**
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision (100% untouched).
   - **Pixel-Faithful Artist Mode — Bot-Quality Humanize Parity (`v2.5`):** Default **`Exact Speedpaint (Bot Quality)`** mode delivers Bot-grade pixel fidelity while drawing in genuine human artist order and motion:

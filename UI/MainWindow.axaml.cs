@@ -88,11 +88,21 @@ public partial class MainWindow : Window
     private DrawMode _drawMode = DrawMode.Bot;
     private int _humanizeStrengthPct = 50;
     private bool _syncingDrawModeControls;
+    private bool _applyingSettings;
+    private readonly DispatcherTimer _livePreviewTimer;
 
     public MainWindow()
     {
         DataContext = this;
         InitializeComponent();
+
+        _livePreviewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _livePreviewTimer.Tick += (_, _) =>
+        {
+            _livePreviewTimer.Stop();
+            if (!_applyingSettings && _resizedBitmap is not null && (_monoProcessedBitmap is not null || _autoColorResult is not null))
+                ProcessCurrentImage(showErrors: false);
+        };
 
         // Smooth screen-coordinate window dragging (works on any borderless/BorderOnly window!)
         TitleBar.PointerPressed += (_, e) =>
@@ -177,9 +187,16 @@ public partial class MainWindow : Window
             ApplyHumanizeStrength((int)Math.Round(GeneralHumanizeSlider.Value));
 
         AutoColorHumanizeStyleCombo.SelectionChanged += (_, _) =>
+        {
             ApplyHumanizeStyle((HumanizeStyle)Math.Clamp(AutoColorHumanizeStyleCombo.SelectedIndex, 0, 2));
+            ScheduleLivePreviewRefresh();
+        };
         GeneralHumanizeStyleCombo.SelectionChanged += (_, _) =>
+        {
             ApplyHumanizeStyle((HumanizeStyle)Math.Clamp(GeneralHumanizeStyleCombo.SelectedIndex, 0, 2));
+            ScheduleLivePreviewRefresh();
+        };
+        HumanizeLineExtractorCombo.SelectionChanged += (_, _) => ScheduleLivePreviewRefresh();
         AutoColorHumanizeCanvasCombo.SelectionChanged += (_, _) =>
             ApplyHumanizeCanvasType((HumanizeCanvasType)Math.Clamp(AutoColorHumanizeCanvasCombo.SelectedIndex, 0, 1));
         GeneralHumanizeCanvasCombo.SelectionChanged += (_, _) =>
@@ -219,7 +236,16 @@ public partial class MainWindow : Window
         {
             if (BwThresholdLabel is not null)
                 BwThresholdLabel.Text = ((int)Math.Round(BwThresholdSlider.Value)).ToString();
+            ScheduleLivePreviewRefresh();
         };
+        BwProcessModeCombo.SelectionChanged += (_, _) => ScheduleLivePreviewRefresh();
+        BwDenoiseSpecklesCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        BwTwoTonePencilCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        BwInvertCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        BwOutlineCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        PreviewPaperCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        PreviewGhostCheck.IsCheckedChanged += (_, _) => ScheduleLivePreviewRefresh();
+        BwAutoOtsuBtn.Click += (_, _) => ApplyAutoOtsuThreshold();
 
         PickSwatchesButton.Click += OnPickSwatchesClick;
         SavePaletteButton.Click += async (_, _) => await SavePaletteAsync();
@@ -313,6 +339,7 @@ public partial class MainWindow : Window
 
     private void Cleanup()
     {
+        _livePreviewTimer.Stop();
         StopHotkeyCapture();
         StopScreenPickers();
         SaveCurrentSettings();
@@ -529,12 +556,20 @@ public partial class MainWindow : Window
             BwThreshold = (int)Math.Round(BwThresholdSlider.Value),
             BwInvert = BwInvertCheck.IsChecked == true,
             BwOutline = BwOutlineCheck.IsChecked == true,
+            BwProcessMode = (BwProcessMode)Math.Clamp(BwProcessModeCombo.SelectedIndex, 0, 2),
+            BwDenoiseSpeckles = BwDenoiseSpecklesCheck.IsChecked == true,
+            BwTwoTonePencil = BwTwoTonePencilCheck.IsChecked == true,
+            PreviewPaperMode = PreviewPaperCheck.IsChecked == true,
+            PreviewOriginalGhost = PreviewGhostCheck.IsChecked == true,
             Hotkeys = _hotkeys.Clone()
         };
     }
 
     private void ApplyAppSettingsToUi(AppSettings cfg)
     {
+        _applyingSettings = true;
+        try
+        {
         _hotkeys = (cfg.Hotkeys ?? new HotkeyConfig()).Clone();
         ApplyHotkeysToEngineAndUi();
 
@@ -623,12 +658,22 @@ public partial class MainWindow : Window
         BwThresholdLabel.Text = ((int)Math.Round(BwThresholdSlider.Value)).ToString(CultureInfo.InvariantCulture);
         BwInvertCheck.IsChecked = cfg.BwInvert;
         BwOutlineCheck.IsChecked = cfg.BwOutline;
+        BwProcessModeCombo.SelectedIndex = Math.Clamp((int)cfg.BwProcessMode, 0, 2);
+        BwDenoiseSpecklesCheck.IsChecked = cfg.BwDenoiseSpeckles;
+        BwTwoTonePencilCheck.IsChecked = cfg.BwTwoTonePencil;
+        PreviewPaperCheck.IsChecked = cfg.PreviewPaperMode;
+        PreviewGhostCheck.IsChecked = cfg.PreviewOriginalGhost;
 
         UpdateSmartStitchState();
         UpdateAutoSkipBgState();
         UpdateIntervalMsHint();
         UpdatePresetSelection();
         UpdateModeVisibility();
+        }
+        finally
+        {
+            _applyingSettings = false;
+        }
     }
 
     private void RefreshProfileCombo(string? selectName = null)
@@ -962,6 +1007,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ScheduleLivePreviewRefresh()
+    {
+        if (_applyingSettings || _resizedBitmap is null) return;
+        if (_monoProcessedBitmap is null && _autoColorResult is null) return;
+        _livePreviewTimer.Stop();
+        _livePreviewTimer.Start();
+    }
+
+    private void ApplyAutoOtsuThreshold()
+    {
+        if (_resizedBitmap is null)
+        {
+            SetStatus("Please open or paste an image first.", isWarning: true);
+            return;
+        }
+        byte otsu = ColorEngine.ComputeAutoOtsuThreshold(_resizedBitmap);
+        int clamped = Math.Clamp((int)otsu, 1, 254);
+        BwThresholdSlider.Value = clamped;
+        if (BwThresholdLabel is not null)
+            BwThresholdLabel.Text = clamped.ToString(CultureInfo.InvariantCulture);
+        SetStatus($"Auto-Otsu threshold set to {clamped}.");
+        ScheduleLivePreviewRefresh();
+    }
+
     private void UpdateSmartStitchState()
     {
         if (StitchGapInput is null || StitchGapRow is null || SmartStitchCheck is null) return;
@@ -1155,7 +1224,7 @@ public partial class MainWindow : Window
     {
         SKBitmap? toSave = AutoColorEnableCheck.IsChecked == true
             ? (_humanizePreviewBitmap ?? _autoColorResult?.QuantizedPreview)
-            : _monoProcessedBitmap;
+            : (_humanizePreviewBitmap ?? _monoProcessedBitmap);
         toSave ??= _resizedBitmap;
         if (toSave is null) return;
 
@@ -1248,7 +1317,7 @@ public partial class MainWindow : Window
 
         bool hadProcessed = _autoColorResult is not null || _monoProcessedBitmap is not null;
         _resizedBitmap?.Dispose();
-        _resizedBitmap = _rawBitmap.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), SKFilterQuality.High);
+        _resizedBitmap = ColorEngine.ResizeWithSketchSharpening(_rawBitmap, width, height);
 
         _updatingDimensions = true;
         WidthInput.Text = width.ToString();
@@ -1746,6 +1815,7 @@ public partial class MainWindow : Window
             HumanizeHatchDensity = hatchDensity,
             HumanizeUndoRealismPct = undoRealismPct,
             HumanizeGesturePass = HumanizeGesturePassCheck.IsChecked == true,
+            BwTwoTonePencil = BwTwoTonePencilCheck.IsChecked == true,
             AutoBrushSizeEnabled = AutoBrushSizeCheck.IsChecked == true,
             AutoTransparencyEnabled = AutoTransparencyCheck.IsChecked == true,
             SizeBoxPosition = _sizeBoxPos,
@@ -1938,7 +2008,12 @@ public partial class MainWindow : Window
                 }
 
                 _humanizePreviewBitmap?.Dispose();
-                _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(_resizedBitmap.Width, _resizedBitmap.Height, previewPlan);
+                _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(
+                    _resizedBitmap.Width,
+                    _resizedBitmap.Height,
+                    previewPlan,
+                    paperMode: PreviewPaperCheck.IsChecked == true,
+                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null);
                 UpdateDisplayedBitmap(_humanizePreviewBitmap);
 
                 var totalEta = StrokeEngine.EstimateDrawDuration(previewPlan, drawSettings, ColorLayers.Count);
@@ -1997,14 +2072,33 @@ public partial class MainWindow : Window
         }
         else
         {
+            byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
+            var bwMode = (BwProcessMode)Math.Clamp(BwProcessModeCombo.SelectedIndex, 0, 2);
+            bool denoise = BwDenoiseSpecklesCheck.IsChecked == true;
+            _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
+                _resizedBitmap,
+                maxThreshold: thresh,
+                alphaThreshold: 128,
+                invert: BwInvertCheck.IsChecked == true,
+                outlineOnly: BwOutlineCheck.IsChecked == true,
+                mode: bwMode,
+                denoiseSpeckles: denoise);
+
             if (drawSettings.Mode == DrawMode.Humanize)
             {
-                var monoPlan = StrokeEngine.BuildHumanizedMonoPlan(_resizedBitmap, drawSettings, new Random(42));
+                var monoPlan = StrokeEngine.BuildHumanizedMonoPlan(
+                    _monoProcessedBitmap, drawSettings, new Random(42), _resizedBitmap);
                 if (drawSettings.FreeDrawBypass)
                     monoPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(monoPlan);
 
-                _monoProcessedBitmap = StrokeEngine.RenderHumanPlanPreview(_resizedBitmap.Width, _resizedBitmap.Height, monoPlan);
-                UpdateDisplayedBitmap(_monoProcessedBitmap);
+                _humanizePreviewBitmap?.Dispose();
+                _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(
+                    _resizedBitmap.Width,
+                    _resizedBitmap.Height,
+                    monoPlan,
+                    paperMode: PreviewPaperCheck.IsChecked == true,
+                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null);
+                UpdateDisplayedBitmap(_humanizePreviewBitmap);
 
                 string humanEta = StrokeEngine.FormatDuration(
                     StrokeEngine.EstimateDrawDuration(monoPlan, drawSettings, 1));
@@ -2012,14 +2106,6 @@ public partial class MainWindow : Window
                 SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · {styleTag}]: {monoPlan.Count:N0} strokes (~{humanEta} est.).");
                 return true;
             }
-
-            byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
-            _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
-                _resizedBitmap,
-                maxThreshold: thresh,
-                alphaThreshold: 128,
-                invert: BwInvertCheck.IsChecked == true,
-                outlineOnly: BwOutlineCheck.IsChecked == true);
 
             UpdateDisplayedBitmap(_monoProcessedBitmap);
             var monoStrokes = StrokeEngine.BuildStrokes(
@@ -2200,10 +2286,11 @@ public partial class MainWindow : Window
             }
             else
             {
-                var monoPreviewBmp = _monoProcessedBitmap!;
-                var monoSourceBmp = drawSettings.Mode == DrawMode.Humanize && _resizedBitmap is not null
-                    ? _resizedBitmap
-                    : monoPreviewBmp;
+                var monoMaskBmp = _monoProcessedBitmap!;
+                var monoPreviewBmp = drawSettings.Mode == DrawMode.Humanize && _humanizePreviewBitmap is not null
+                    ? _humanizePreviewBitmap
+                    : monoMaskBmp;
+                var lumSnap = drawSettings.Mode == DrawMode.Humanize ? _resizedBitmap?.Copy() : null;
 
                 var overlay = new OverlayPreviewWindow
                 {
@@ -2212,8 +2299,12 @@ public partial class MainWindow : Window
                 };
                 overlay.ShowForAlignment(
                     monoPreviewBmp,
-                    onStart: origin => StartMonoDrawTask(monoSourceBmp, origin, drawSettings),
-                    onCancel: RestoreMainWindow);
+                    onStart: origin => StartMonoDrawTask(monoMaskBmp, origin, drawSettings, lumSnap),
+                    onCancel: () =>
+                    {
+                        lumSnap?.Dispose();
+                        RestoreMainWindow();
+                    });
                 WindowState = WindowState.Minimized;
             }
         }
@@ -2309,7 +2400,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private void StartMonoDrawTask(SKBitmap monoBmp, Vector2 origin, DrawSettings settings)
+    private void StartMonoDrawTask(SKBitmap monoBmp, Vector2 origin, DrawSettings settings, SKBitmap? luminanceSnapshot = null)
     {
         string modeLabel = FormatDrawModeLabel(settings);
         string hudHotkeys = FormatHudHotkeyHint();
@@ -2329,7 +2420,7 @@ public partial class MainWindow : Window
             try
             {
                 bool completed = await StrokeEngine.DrawSingleAsync(
-                    monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus, manageHotkeys: true, onProgress: onHudProgress);
+                    monoBmp, isColorMask: false, origin, settings, "B&W Draw", onHudStatus, manageHotkeys: true, onProgress: onHudProgress, luminanceSource: luminanceSnapshot);
 
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -2348,6 +2439,10 @@ public partial class MainWindow : Window
                     RestoreMainWindow();
                     SetStatus($"Drawing error: {ex.Message}", isWarning: true);
                 });
+            }
+            finally
+            {
+                luminanceSnapshot?.Dispose();
             }
         });
     }

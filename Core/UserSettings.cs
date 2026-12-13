@@ -219,6 +219,11 @@ public class AppSettings
     public int BwThreshold { get; set; } = 127;
     public bool BwInvert { get; set; } = false;
     public bool BwOutline { get; set; } = false;
+    public BwProcessMode BwProcessMode { get; set; } = BwProcessMode.AdaptiveSketch;
+    public bool BwDenoiseSpeckles { get; set; } = true;
+    public bool BwTwoTonePencil { get; set; } = false;
+    public bool PreviewPaperMode { get; set; } = true;
+    public bool PreviewOriginalGhost { get; set; } = false;
 
     public HotkeyConfig Hotkeys { get; set; } = new();
     public Dictionary<string, AppSettings> CustomProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -293,6 +298,11 @@ public class AppSettings
         BwThreshold = BwThreshold,
         BwInvert = BwInvert,
         BwOutline = BwOutline,
+        BwProcessMode = BwProcessMode,
+        BwDenoiseSpeckles = BwDenoiseSpeckles,
+        BwTwoTonePencil = BwTwoTonePencil,
+        PreviewPaperMode = PreviewPaperMode,
+        PreviewOriginalGhost = PreviewOriginalGhost,
         Hotkeys = (Hotkeys ?? new HotkeyConfig()).Clone(),
         CustomProfiles = new Dictionary<string, AppSettings>(StringComparer.OrdinalIgnoreCase)
     };

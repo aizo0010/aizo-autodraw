@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.5" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.6" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -205,6 +205,19 @@
             </Panel.ContextMenu>
 
             <Image Name="PreviewImageControl" Stretch="Uniform" Margin="10"/>
+
+            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8"
+                    Background="#DD0E0E12" BorderBrush="#262630" BorderThickness="1"
+                    CornerRadius="7" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <CheckBox Name="PreviewPaperCheck" IsChecked="True" FontSize="11" MinHeight="20"
+                          Content="White Paper"
+                          ToolTip.Tip="Preview Humanize strokes as dark graphite/ink on crisp white paper instead of neon tier colors on dark background."/>
+                <CheckBox Name="PreviewGhostCheck" IsChecked="False" FontSize="11" MinHeight="20"
+                          Content="Ghost 25%"
+                          ToolTip.Tip="Overlay the original reference image at 25% opacity behind the preview strokes so you can spot any missed facial or line details."/>
+              </StackPanel>
+            </Border>
 
             <StackPanel Name="EmptyHintPanel" HorizontalAlignment="Center" VerticalAlignment="Center"
                         Spacing="6" IsHitTestVisible="False">
@@ -888,14 +901,31 @@
                   <StackPanel Spacing="6">
                     <TextBlock Text="Single-Color B&amp;W Mode" FontWeight="SemiBold" FontSize="12.5"/>
                     <TextBlock Classes="SubHint" Text="Used when Enable Auto-Color is unchecked"/>
-                    <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2">
+                      <TextBlock Classes="Muted" Text="B&amp;W Process Mode"/>
+                      <ComboBox Name="BwProcessModeCombo" SelectedIndex="0" FontSize="11.5"
+                                Padding="6,4" MinHeight="28" HorizontalAlignment="Stretch"
+                                ToolTip.Tip="Adaptive Sketch (Pencil) normalizes paper lighting and captures faint pencil lines while keeping solid black areas intact; Standard Threshold uses a flat brightness cutoff; Photo to Lineart (XDoG) extracts ink outlines from photos.">
+                        <ComboBoxItem Content="Adaptive Sketch (Pencil)"/>
+                        <ComboBoxItem Content="Standard Threshold"/>
+                        <ComboBoxItem Content="Photo to Lineart (XDoG)"/>
+                      </ComboBox>
+                    </StackPanel>
+                    <Grid ColumnDefinitions="*,Auto,6,Auto">
                       <TextBlock Grid.Column="0" Classes="Muted" Text="Darkness Threshold" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="1" Name="BwThresholdLabel" Text="127" FontSize="11.5"
                                  FontWeight="SemiBold" Foreground="#93C5FD" VerticalAlignment="Center"/>
+                      <Button Grid.Column="3" Name="BwAutoOtsuBtn" Padding="7,2" MinHeight="20"
+                              FontSize="10.5" Content="Auto"
+                              ToolTip.Tip="Compute the optimal Auto-Otsu ink threshold for the loaded image in one click."/>
                     </Grid>
                     <Slider Name="BwThresholdSlider" Minimum="1" Maximum="254" Value="127"
                             TickFrequency="1" IsSnapToTickEnabled="True"
-                            ToolTip.Tip="Darkness Threshold (1-254) for B&amp;W: Lower draws only dark ink; higher includes lighter grays."/>
+                            ToolTip.Tip="Darkness Threshold / Sensitivity (1-254): Higher captures lighter pencil lines and grays; lower keeps only bold dark ink. Updates preview live."/>
+                    <CheckBox Name="BwDenoiseSpecklesCheck" IsChecked="True" FontSize="12" Content="Denoise 1-px Dust"
+                              ToolTip.Tip="Remove isolated 1-pixel paper dust specks while keeping all 2+ px strokes, fine pencil hair, and eye dots intact."/>
+                    <CheckBox Name="BwTwoTonePencilCheck" IsChecked="False" FontSize="12" Content="2-Tone Pencil Depth"
+                              ToolTip.Tip="When Auto Transparency is enabled in Humanize mode, draw light pencil strokes faintly first and bold dark ink strokes solid on top."/>
                     <CheckBox Name="BwInvertCheck" IsChecked="False" FontSize="12" Content="Invert B&amp;W"
                               ToolTip.Tip="Invert B&amp;W to draw light areas instead of dark areas (great for black canvases)."/>
                     <CheckBox Name="BwOutlineCheck" IsChecked="False" FontSize="12" Content="Outline Only"

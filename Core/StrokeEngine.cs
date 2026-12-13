@@ -37,6 +37,7 @@ public class DrawSettings
     public int HumanizeHatchDensity { get; set; } = 3;
     public int HumanizeUndoRealismPct { get; set; } = 0;
     public bool HumanizeGesturePass { get; set; } = false;
+    public bool BwTwoTonePencil { get; set; } = false;
 
     // v2.4.0 Auto Brush Thickness (Size) & Auto Transparency (Opacity)
     public bool AutoBrushSizeEnabled { get; set; } = false;
@@ -1056,11 +1057,31 @@ public static class StrokeEngine
         return bmp;
     }
 
-    public static SKBitmap RenderHumanPlanPreview(int width, int height, IReadOnlyList<HumanStroke> strokes)
+    public static SKBitmap RenderHumanPlanPreview(
+        int width,
+        int height,
+        IReadOnlyList<HumanStroke> strokes,
+        bool paperMode = false,
+        SKBitmap? originalGhost = null)
     {
-        var bmp = new SKBitmap(Math.Max(1, width), Math.Max(1, height), SKColorType.Bgra8888, SKAlphaType.Premul);
+        int w = Math.Max(1, width);
+        int h = Math.Max(1, height);
+        var bmp = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
         using var canvas = new SKCanvas(bmp);
-        canvas.Clear(new SKColor(0x0E, 0x0E, 0x12, 0xFF));
+        canvas.Clear(paperMode
+            ? new SKColor(0xFA, 0xFA, 0xFA, 0xFF)
+            : new SKColor(0x0E, 0x0E, 0x12, 0xFF));
+
+        if (originalGhost is not null && originalGhost.Width > 0 && originalGhost.Height > 0)
+        {
+            using var ghostPaint = new SKPaint
+            {
+                Color = SKColors.White.WithAlpha(64),
+                FilterQuality = SKFilterQuality.Medium,
+                IsAntialias = true
+            };
+            canvas.DrawBitmap(originalGhost, new SKRect(0, 0, w, h), ghostPaint);
+        }
 
         if (strokes is null || strokes.Count == 0)
             return bmp;
@@ -1078,16 +1099,37 @@ public static class StrokeEngine
             var hs = strokes[s];
             if (hs?.Points is null || hs.Points.Count == 0) continue;
 
-            (paint.Color, paint.StrokeWidth) = hs.Tier switch
+            if (paperMode)
             {
-                StrokeTier.Gesture => (new SKColor(0x64, 0x74, 0x8B, 0x8C), 1.0f),
-                StrokeTier.MacroStructure => (new SKColor(0x22, 0xD3, 0xEE, 0xFF), 1.8f),
-                StrokeTier.SecondaryRegion => (new SKColor(0x60, 0xA5, 0xFA, 0xF0), 1.3f),
-                StrokeTier.MicroDetail => (new SKColor(0xFB, 0xBF, 0x24, 0xF5), 1.1f),
-                StrokeTier.MarkerFill => (new SKColor(0x10, 0xB9, 0x81, 0xB8), 1.6f),
-                StrokeTier.CrossHatch => (new SKColor(0xA8, 0x55, 0xF7, 0xBE), 1.0f),
-                _ => (new SKColor(0xE4, 0xE4, 0xE7, 0xFF), 1.2f)
-            };
+                bool isFaint = hs.Tier is StrokeTier.Gesture or StrokeTier.CrossHatch
+                               || (hs.TargetTransparencyPct.HasValue && hs.TargetTransparencyPct.Value >= 40);
+                paint.Color = isFaint
+                    ? new SKColor(0x6B, 0x72, 0x80, 0xB8)
+                    : new SKColor(0x18, 0x18, 0x1B, 0xFF);
+                paint.StrokeWidth = hs.Tier switch
+                {
+                    StrokeTier.Gesture => 1.0f,
+                    StrokeTier.MacroStructure => 1.65f,
+                    StrokeTier.SecondaryRegion => 1.25f,
+                    StrokeTier.MicroDetail => 1.05f,
+                    StrokeTier.MarkerFill => 1.55f,
+                    StrokeTier.CrossHatch => 1.0f,
+                    _ => 1.2f
+                };
+            }
+            else
+            {
+                (paint.Color, paint.StrokeWidth) = hs.Tier switch
+                {
+                    StrokeTier.Gesture => (new SKColor(0x64, 0x74, 0x8B, 0x8C), 1.0f),
+                    StrokeTier.MacroStructure => (new SKColor(0x22, 0xD3, 0xEE, 0xFF), 1.8f),
+                    StrokeTier.SecondaryRegion => (new SKColor(0x60, 0xA5, 0xFA, 0xF0), 1.3f),
+                    StrokeTier.MicroDetail => (new SKColor(0xFB, 0xBF, 0x24, 0xF5), 1.1f),
+                    StrokeTier.MarkerFill => (new SKColor(0x10, 0xB9, 0x81, 0xB8), 1.6f),
+                    StrokeTier.CrossHatch => (new SKColor(0xA8, 0x55, 0xF7, 0xBE), 1.0f),
+                    _ => (new SKColor(0xE4, 0xE4, 0xE7, 0xFF), 1.2f)
+                };
+            }
 
             var pts = hs.Points;
             if (pts.Count == 1)
@@ -1376,12 +1418,89 @@ public static class StrokeEngine
         }
     }
 
-    public static List<HumanStroke> BuildHumanizedMonoPlan(
-        SKBitmap sourceBitmap,
+    private static List<HumanStroke> BuildExactMonoMaskPlan(
+        byte[,] mask,
+        int width,
+        int height,
         DrawSettings settings,
-        Random? rng = null)
+        double strength,
+        double jitterScale,
+        bool includeGesturePass,
+        Random rand)
     {
-        if (sourceBitmap is null || sourceBitmap.Width <= 0 || sourceBitmap.Height <= 0)
+        if (!HasAnyActivePixel(mask))
+            return new List<HumanStroke>();
+
+        var (boundaryMask, interiorMask) = ArtisticFillEngine.SplitBoundaryAndInterior(mask);
+        int minChunk = Math.Max(1, settings.MinChunkPixels);
+        int gapPx = Math.Clamp(settings.MaxStitchGapPx, 0, 4);
+
+        var boundaryChains = GenerateDfsStrokes(
+            boundaryMask,
+            minChunkPixels: minChunk,
+            edgeOnly: false,
+            smartStitch: settings.SmartStitchStrokes,
+            maxStitchGapPx: gapPx);
+
+        var fittedOutlines = FitBoundaryChainsHighFidelity(
+            boundaryChains,
+            mask,
+            strength,
+            jitterScale,
+            rand,
+            StrokeTier.SecondaryRegion);
+
+        var plan = ArtistChoreographer.ChoreographStrokes(
+            fittedOutlines,
+            width,
+            height,
+            humanizeStrength: strength,
+            includeGesturePass: includeGesturePass,
+            rng: rand);
+
+        int maxClusterId = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
+
+        if (settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask))
+        {
+            double fillDiaPx = settings.AutoBrushSizeEnabled
+                ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
+                : 0.0;
+
+            var fills = BuildExactFillStrokesForMask(
+                mask,
+                interiorMask,
+                settings,
+                strength,
+                fillDiaPx,
+                rand,
+                baseClusterOffset: maxClusterId + 1);
+
+            plan.AddRange(fills);
+            if (plan.Count > 0)
+                maxClusterId = plan.Max(s => s.RegionClusterId);
+        }
+
+        // Guarantee >= 96% pixel recall & 0% dropped micro-dots/pinholes
+        AppendUncoveredFallbackStrokes(
+            plan,
+            mask,
+            boundaryMask,
+            plan,
+            settings,
+            fallbackTier: settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
+            clusterId: maxClusterId + 1,
+            targetLayerIndex: null);
+
+        return plan;
+    }
+
+    public static List<HumanStroke> BuildHumanizedMonoPlan(
+        SKBitmap maskBitmap,
+        DrawSettings settings,
+        Random? rng = null,
+        SKBitmap? luminanceSource = null)
+    {
+        if (maskBitmap is null || maskBitmap.Width <= 0 || maskBitmap.Height <= 0)
             return new List<HumanStroke>();
 
         settings ??= new DrawSettings();
@@ -1392,79 +1511,89 @@ public static class StrokeEngine
 
         List<HumanStroke> plan;
 
-        // v2.5.0 Exact Speedpaint (Bot Quality): exact Bot ScanMask -> crisp perimeter outlines + diagonal marker fills + zero dropped details
-        if (settings.HumanizeStyle == HumanizeStyle.SpeedpaintColor)
+        // v2.6.0 Two-Tone Pencil Depth: faint pencil shading pass first, then crisp bold solid ink on top
+        if (settings.BwTwoTonePencil && settings.AutoTransparencyEnabled && luminanceSource is not null)
         {
-            byte[,] darkMask = ScanMask(sourceBitmap, isColorMask: false);
-            if (!HasAnyActivePixel(darkMask))
-                return new List<HumanStroke>();
-
-            var (boundaryMask, interiorMask) = ArtisticFillEngine.SplitBoundaryAndInterior(darkMask);
-            int minChunk = Math.Max(1, settings.MinChunkPixels);
-            int gapPx = Math.Clamp(settings.MaxStitchGapPx, 0, 4);
-
-            var boundaryChains = GenerateDfsStrokes(
-                boundaryMask,
-                minChunkPixels: minChunk,
-                edgeOnly: false,
-                smartStitch: settings.SmartStitchStrokes,
-                maxStitchGapPx: gapPx);
-
-            var fittedOutlines = FitBoundaryChainsHighFidelity(
-                boundaryChains,
-                darkMask,
+            var (lightMask, boldMask) = ColorEngine.ComputeTwoTonePencilMasks(luminanceSource, maskBitmap);
+            var lightStrokes = BuildExactMonoMaskPlan(
+                lightMask,
+                maskBitmap.Width,
+                maskBitmap.Height,
+                settings,
                 strength,
                 jitterScale,
-                rand,
-                StrokeTier.SecondaryRegion);
-
-            plan = ArtistChoreographer.ChoreographStrokes(
-                fittedOutlines,
-                sourceBitmap.Width,
-                sourceBitmap.Height,
-                humanizeStrength: strength,
                 includeGesturePass: settings.HumanizeGesturePass,
-                rng: rand);
+                rand);
 
-            int maxClusterId = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
-
-            if (settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask))
+            int lightTransp = Math.Clamp(settings.TierTranspCrossHatch, 50, 70);
+            BrushToolHelper.AssignBrushTargets(lightStrokes, settings);
+            for (int i = 0; i < lightStrokes.Count; i++)
             {
-                double fillDiaPx = settings.AutoBrushSizeEnabled
-                    ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
-                    : 0.0;
-
-                var fills = BuildExactFillStrokesForMask(
-                    darkMask,
-                    interiorMask,
-                    settings,
-                    strength,
-                    fillDiaPx,
-                    rand,
-                    baseClusterOffset: maxClusterId + 1);
-
-                plan.AddRange(fills);
-                if (plan.Count > 0)
-                    maxClusterId = plan.Max(s => s.RegionClusterId);
+                lightStrokes[i].TargetTransparencyPct = lightTransp;
+                lightStrokes[i].TargetBrushSize = settings.TierSizeMicro;
             }
 
-            // Guarantee >= 96% pixel recall & 0% dropped micro-dots/pinholes
-            AppendUncoveredFallbackStrokes(
-                plan,
-                darkMask,
-                boundaryMask,
-                plan,
+            int maxLightCluster = lightStrokes.Count > 0 ? lightStrokes.Max(s => s.RegionClusterId) : 0;
+
+            var boldStrokes = BuildExactMonoMaskPlan(
+                boldMask,
+                maskBitmap.Width,
+                maskBitmap.Height,
                 settings,
-                fallbackTier: settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
-                clusterId: maxClusterId + 1,
-                targetLayerIndex: null);
+                strength,
+                jitterScale,
+                includeGesturePass: false,
+                rand);
+
+            BrushToolHelper.AssignBrushTargets(boldStrokes, settings);
+            for (int i = 0; i < boldStrokes.Count; i++)
+            {
+                boldStrokes[i].TargetTransparencyPct = 0;
+                boldStrokes[i].RegionClusterId += maxLightCluster + 1;
+            }
+
+            plan = new List<HumanStroke>(lightStrokes.Count + boldStrokes.Count);
+            plan.AddRange(lightStrokes);
+            plan.AddRange(boldStrokes);
+
+            if (settings.HumanizeStyle == HumanizeStyle.ShadedSketch)
+            {
+                int maxCluster = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
+                var hatches = ArtisticFillEngine.GenerateCrossHatchStrokes(
+                    luminanceSource,
+                    hatchDensity: Math.Clamp(settings.HumanizeHatchDensity, 1, 5),
+                    humanizeStrength: strength,
+                    minStrokePoints: Math.Max(3, minContourLen),
+                    rng: rand);
+                for (int i = 0; i < hatches.Count; i++)
+                    hatches[i].RegionClusterId += maxCluster + 1;
+                BrushToolHelper.AssignBrushTargets(hatches, settings);
+                plan.AddRange(hatches);
+            }
+
+            return plan;
+        }
+
+        // v2.5.0/v2.6.0 Exact Speedpaint (Bot Quality): exact Bot ScanMask -> crisp perimeter outlines + diagonal marker fills + zero dropped details
+        if (settings.HumanizeStyle == HumanizeStyle.SpeedpaintColor)
+        {
+            byte[,] darkMask = ScanMask(maskBitmap, isColorMask: false);
+            plan = BuildExactMonoMaskPlan(
+                darkMask,
+                maskBitmap.Width,
+                maskBitmap.Height,
+                settings,
+                strength,
+                jitterScale,
+                includeGesturePass: settings.HumanizeGesturePass,
+                rand);
 
             BrushToolHelper.AssignBrushTargets(plan, settings);
             return plan;
         }
 
         // Stylized modes: ArtistLineart (outlines only) & ShadedSketch (outlines + tonal cross-hatching)
-        var rawChains = ExtractHumanizeRawChains(sourceBitmap, settings, minContourLen);
+        var rawChains = ExtractHumanizeRawChains(maskBitmap, settings, minContourLen);
         var fitted = CsiCurveFitter.FitCsiStrokes(
             rawChains,
             humanizeStrength: strength,
@@ -1475,8 +1604,8 @@ public static class StrokeEngine
 
         plan = ArtistChoreographer.ChoreographStrokes(
             fitted,
-            sourceBitmap.Width,
-            sourceBitmap.Height,
+            maskBitmap.Width,
+            maskBitmap.Height,
             humanizeStrength: strength,
             includeGesturePass: settings.HumanizeGesturePass,
             rng: rand);
@@ -1486,7 +1615,7 @@ public static class StrokeEngine
         if (settings.HumanizeStyle == HumanizeStyle.ShadedSketch)
         {
             var hatches = ArtisticFillEngine.GenerateCrossHatchStrokes(
-                sourceBitmap,
+                luminanceSource ?? maskBitmap,
                 hatchDensity: Math.Clamp(settings.HumanizeHatchDensity, 1, 5),
                 humanizeStrength: strength,
                 minStrokePoints: Math.Max(3, minContourLen),
@@ -1501,10 +1630,10 @@ public static class StrokeEngine
         // Fallback safety: if bitmap had ink too small for minContourLen, preserve basic DFS strokes
         if (plan.Count == 0)
         {
-            byte[,] mask = ScanMask(sourceBitmap, isColorMask: false);
+            byte[,] mask = ScanMask(maskBitmap, isColorMask: false);
             var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
             var fbFitted = FitBoundaryChainsHighFidelity(fallback, mask, strength, jitterScale, rand, StrokeTier.SecondaryRegion);
-            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, sourceBitmap.Width, sourceBitmap.Height, strength, includeGesturePass: false, rng: rand);
+            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, maskBitmap.Width, maskBitmap.Height, strength, includeGesturePass: false, rng: rand);
         }
 
         BrushToolHelper.AssignBrushTargets(plan, settings);
@@ -2910,7 +3039,8 @@ public static class StrokeEngine
         bool manageHotkeys = true,
         Action<DrawProgress>? onProgress = null,
         Action<int, int>? onStrokeCompleted = null,
-        BrushToolState? brushState = null)
+        BrushToolState? brushState = null,
+        SKBitmap? luminanceSource = null)
     {
         if (manageHotkeys)
         {
@@ -2947,7 +3077,7 @@ public static class StrokeEngine
                 List<HumanStroke> humanPlan;
                 if (!isColorMask)
                 {
-                    humanPlan = BuildHumanizedMonoPlan(maskBitmap, settings, rng);
+                    humanPlan = BuildHumanizedMonoPlan(maskBitmap, settings, rng, luminanceSource);
                 }
                 else
                 {

@@ -19,6 +19,13 @@ public enum AutoColorMode
     QuantizeHex = 1
 }
 
+public enum BwProcessMode
+{
+    AdaptiveSketch = 0,
+    StandardThreshold = 1,
+    PhotoToLineart = 2
+}
+
 public enum MacroActionType
 {
     LeftClick,
@@ -342,6 +349,126 @@ public static class ColorEngine
             .Replace("{b}", color.Blue.ToString());
     }
 
+    public static unsafe SKBitmap ResizeWithSketchSharpening(SKBitmap source, int width, int height)
+    {
+        int targetW = Math.Max(1, width);
+        int targetH = Math.Max(1, height);
+
+        using var working = EnsureBgra8888(source);
+        var info = new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var resized = working.Resize(info, SKFilterQuality.High);
+        if (resized is null)
+        {
+            resized = new SKBitmap(info);
+            using var canvas = new SKCanvas(resized);
+            canvas.Clear(SKColors.Transparent);
+            using var paint = new SKPaint { FilterQuality = SKFilterQuality.High, IsAntialias = true };
+            canvas.DrawBitmap(working, new SKRect(0, 0, targetW, targetH), paint);
+        }
+
+        bool isDownscaling = targetW < source.Width || targetH < source.Height;
+        if (!isDownscaling || targetW < 3 || targetH < 3)
+            return resized;
+
+        int pixelCount = targetW * targetH;
+        byte[] orig = new byte[pixelCount * 4];
+        byte* ptr = (byte*)resized.GetPixels().ToPointer();
+        System.Runtime.InteropServices.Marshal.Copy((IntPtr)ptr, orig, 0, orig.Length);
+
+        const float amount = 0.65f;
+        for (int y = 1; y < targetH - 1; y++)
+        {
+            int row = y * targetW;
+            int rowUp = (y - 1) * targetW;
+            int rowDn = (y + 1) * targetW;
+            for (int x = 1; x < targetW - 1; x++)
+            {
+                int cOff = (row + x) * 4;
+                if (orig[cOff + 3] == 0) continue;
+
+                int tl = (rowUp + x - 1) * 4;
+                int t = (rowUp + x) * 4;
+                int tr = (rowUp + x + 1) * 4;
+                int l = (row + x - 1) * 4;
+                int r = (row + x + 1) * 4;
+                int bl = (rowDn + x - 1) * 4;
+                int b = (rowDn + x) * 4;
+                int br = (rowDn + x + 1) * 4;
+
+                for (int ch = 0; ch < 3; ch++)
+                {
+                    float center = orig[cOff + ch];
+                    float blur = (
+                        orig[tl + ch] + 2f * orig[t + ch] + orig[tr + ch] +
+                        2f * orig[l + ch] + 4f * center + 2f * orig[r + ch] +
+                        orig[bl + ch] + 2f * orig[b + ch] + orig[br + ch]) * (1f / 16f);
+                    float sharpened = center + amount * (center - blur);
+                    ptr[cOff + ch] = (byte)Math.Clamp((int)Math.Round(sharpened), 0, 255);
+                }
+            }
+        }
+
+        return resized;
+    }
+
+    public static unsafe byte ComputeAutoOtsuThreshold(SKBitmap source, byte alphaThreshold = 128)
+    {
+        if (source is null || source.Width <= 0 || source.Height <= 0)
+            return 127;
+
+        using var working = EnsureBgra8888(source);
+        int totalPixels = working.Width * working.Height;
+        int[] hist = new int[256];
+        int validCount = 0;
+
+        byte* srcPtr = (byte*)working.GetPixels().ToPointer();
+        for (int i = 0; i < totalPixels; i++)
+        {
+            int off = i * 4;
+            if (srcPtr[off + 3] < alphaThreshold) continue;
+            byte b = srcPtr[off];
+            byte g = srcPtr[off + 1];
+            byte r = srcPtr[off + 2];
+            int lum = (int)Math.Clamp(Math.Round(0.299 * r + 0.587 * g + 0.114 * b), 0, 255);
+            hist[lum]++;
+            validCount++;
+        }
+
+        if (validCount == 0)
+            return 127;
+
+        double sumAll = 0.0;
+        for (int t = 0; t < 256; t++)
+            sumAll += t * (double)hist[t];
+
+        double sumBg = 0.0;
+        int weightBg = 0;
+        double maxVariance = -1.0;
+        int bestThresh = 127;
+
+        for (int t = 0; t < 256; t++)
+        {
+            weightBg += hist[t];
+            if (weightBg == 0) continue;
+
+            int weightFg = validCount - weightBg;
+            if (weightFg == 0) break;
+
+            sumBg += t * (double)hist[t];
+            double meanBg = sumBg / weightBg;
+            double meanFg = (sumAll - sumBg) / weightFg;
+            double diff = meanBg - meanFg;
+            double variance = (double)weightBg * weightFg * diff * diff;
+            if (variance > maxVariance)
+            {
+                maxVariance = variance;
+                bestThresh = t;
+            }
+        }
+
+        return (byte)Math.Clamp(bestThresh, 24, 240);
+    }
+
     public static unsafe SKBitmap ProcessMonochrome(
         SKBitmap source,
         byte maxThreshold = 127,
@@ -349,25 +476,120 @@ public static class ColorEngine
         bool invert = false,
         bool outlineOnly = false)
     {
+        return ProcessMonochrome(
+            source,
+            maxThreshold,
+            alphaThreshold,
+            invert,
+            outlineOnly,
+            BwProcessMode.StandardThreshold,
+            denoiseSpeckles: false);
+    }
+
+    public static unsafe SKBitmap ProcessMonochrome(
+        SKBitmap source,
+        byte maxThreshold,
+        byte alphaThreshold,
+        bool invert,
+        bool outlineOnly,
+        BwProcessMode mode,
+        bool denoiseSpeckles = true)
+    {
         using var working = EnsureBgra8888(source);
         int width = working.Width;
         int height = working.Height;
+        int totalPixels = width * height;
         bool[,] binary = new bool[width, height];
 
+        double[] gray = new double[totalPixels];
+        bool[] opaque = new bool[totalPixels];
+
         byte* srcPtr = (byte*)working.GetPixels().ToPointer();
-        for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++)
+        for (int i = 0; i < totalPixels; i++)
         {
-            int off = (y * width + x) * 4;
+            int off = i * 4;
             byte b = srcPtr[off];
             byte g = srcPtr[off + 1];
             byte r = srcPtr[off + 2];
             byte a = srcPtr[off + 3];
+            bool isOpaque = a >= alphaThreshold;
+            opaque[i] = isOpaque;
+            gray[i] = isOpaque ? (0.299 * r + 0.587 * g + 0.114 * b) : 255.0;
+        }
 
-            double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            bool ink = a >= alphaThreshold && lum <= maxThreshold;
-            if (invert) ink = !ink;
-            binary[x, y] = ink;
+        if (mode == BwProcessMode.StandardThreshold)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                int row = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = row + x;
+                    bool ink = opaque[idx] && gray[idx] <= maxThreshold;
+                    if (invert) ink = !ink;
+                    binary[x, y] = ink;
+                }
+            }
+        }
+        else if (mode == BwProcessMode.AdaptiveSketch)
+        {
+            double[] norm = NormalizePaperLuminance(gray, width, height, bgRadius: 18);
+            double[] normInteg = BuildIntegralImage(norm, width, height);
+
+            const int localRadius = 7;
+            double cSensitivity = Math.Clamp(36.0 - (maxThreshold / 254.0) * 32.0, 4.0, 36.0);
+            int darkFloor = Math.Clamp((int)Math.Round(maxThreshold * 0.65), 24, 145);
+
+            for (int y = 0; y < height; y++)
+            {
+                int row = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = row + x;
+                    double localMean = QueryBoxMean(normInteg, width, height, x, y, localRadius);
+                    bool ink = opaque[idx] && ((norm[idx] < localMean - cSensitivity) || (gray[idx] <= darkFloor));
+                    if (invert) ink = !ink;
+                    binary[x, y] = ink;
+                }
+            }
+        }
+        else // BwProcessMode.PhotoToLineart
+        {
+            double[] norm = NormalizePaperLuminance(gray, width, height, bgRadius: 18);
+            double[] unit = new double[totalPixels];
+            for (int i = 0; i < totalPixels; i++)
+                unit[i] = norm[i] * (1.0 / 255.0);
+
+            const double sigma = 0.85;
+            const double kSigma = 1.6;
+            const double p = 20.0;
+            const double epsilon = 0.03;
+            const double phi = 12.0;
+
+            double[] g1 = SeparableGaussianBlur(unit, width, height, sigma);
+            double[] g2 = SeparableGaussianBlur(unit, width, height, sigma * kSigma);
+
+            double xdogThresh = Math.Clamp(0.25 + (maxThreshold / 254.0) * 0.55, 0.25, 0.80);
+            double darkShadowFloor = Math.Clamp((int)Math.Round(maxThreshold * 0.65), 24, 145) * 0.7;
+
+            for (int y = 0; y < height; y++)
+            {
+                int row = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = row + x;
+                    double d = (1.0 + p) * g1[idx] - p * g2[idx];
+                    double response = d >= epsilon ? 1.0 : 1.0 + Math.Tanh(phi * (d - epsilon));
+                    bool ink = opaque[idx] && (response < xdogThresh || gray[idx] <= darkShadowFloor);
+                    if (invert) ink = !ink;
+                    binary[x, y] = ink;
+                }
+            }
+        }
+
+        if (denoiseSpeckles)
+        {
+            RemoveIsolatedSpeckles(binary, width, height);
         }
 
         var output = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
@@ -390,6 +612,209 @@ public static class ColorEngine
             dstPtr[off + 1] = val;
             dstPtr[off + 2] = val;
             dstPtr[off + 3] = 255;
+        }
+
+        return output;
+    }
+
+    public static unsafe (byte[,] LightMask, byte[,] BoldMask) ComputeTwoTonePencilMasks(
+        SKBitmap source,
+        SKBitmap processedMask)
+    {
+        if (source is null || processedMask is null || processedMask.Width <= 0 || processedMask.Height <= 0)
+            return (new byte[0, 0], new byte[0, 0]);
+
+        using var srcWorking = EnsureBgra8888(source);
+        using var maskWorking = EnsureBgra8888(processedMask);
+
+        int width = maskWorking.Width;
+        int height = maskWorking.Height;
+        int srcW = srcWorking.Width;
+        int srcH = srcWorking.Height;
+        int totalPixels = width * height;
+
+        double[] gray = new double[totalPixels];
+        byte* srcPtr = (byte*)srcWorking.GetPixels().ToPointer();
+        byte* maskPtr = (byte*)maskWorking.GetPixels().ToPointer();
+
+        for (int y = 0; y < height; y++)
+        {
+            int sy = srcH == height ? y : Math.Clamp((int)Math.Round(y * (srcH - 1.0) / Math.Max(1, height - 1)), 0, srcH - 1);
+            int row = y * width;
+            int srcRow = sy * srcW;
+            for (int x = 0; x < width; x++)
+            {
+                int sx = srcW == width ? x : Math.Clamp((int)Math.Round(x * (srcW - 1.0) / Math.Max(1, width - 1)), 0, srcW - 1);
+                int sOff = (srcRow + sx) * 4;
+                byte a = srcPtr[sOff + 3];
+                if (a < 128)
+                {
+                    gray[row + x] = 255.0;
+                }
+                else
+                {
+                    gray[row + x] = 0.299 * srcPtr[sOff + 2] + 0.587 * srcPtr[sOff + 1] + 0.114 * srcPtr[sOff];
+                }
+            }
+        }
+
+        double[] norm = NormalizePaperLuminance(gray, width, height, bgRadius: 18);
+        byte[,] lightMask = new byte[width, height];
+        byte[,] boldMask = new byte[width, height];
+
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                int idx = row + x;
+                int mOff = idx * 4;
+                byte mA = maskPtr[mOff + 3];
+                if (mA < 128) continue;
+
+                double mLum = 0.299 * maskPtr[mOff + 2] + 0.587 * maskPtr[mOff + 1] + 0.114 * maskPtr[mOff];
+                if (mLum >= 128.0) continue;
+
+                if (norm[idx] >= 150.0)
+                    lightMask[x, y] = 1;
+                else
+                    boldMask[x, y] = 1;
+            }
+        }
+
+        return (lightMask, boldMask);
+    }
+
+    private static double[] BuildIntegralImage(double[] values, int width, int height)
+    {
+        int stride = width + 1;
+        double[] integ = new double[(height + 1) * stride];
+        for (int y = 0; y < height; y++)
+        {
+            double rowSum = 0.0;
+            int srcRow = y * width;
+            int dstRow = (y + 1) * stride;
+            int prevRow = y * stride;
+            for (int x = 0; x < width; x++)
+            {
+                rowSum += values[srcRow + x];
+                integ[dstRow + x + 1] = integ[prevRow + x + 1] + rowSum;
+            }
+        }
+        return integ;
+    }
+
+    private static double QueryBoxMean(double[] integ, int width, int height, int cx, int cy, int radius)
+    {
+        int x0 = Math.Max(0, cx - radius);
+        int y0 = Math.Max(0, cy - radius);
+        int x1 = Math.Min(width - 1, cx + radius);
+        int y1 = Math.Min(height - 1, cy + radius);
+
+        int stride = width + 1;
+        double sum = integ[(y1 + 1) * stride + (x1 + 1)]
+                   - integ[y0 * stride + (x1 + 1)]
+                   - integ[(y1 + 1) * stride + x0]
+                   + integ[y0 * stride + x0];
+        int count = (x1 - x0 + 1) * (y1 - y0 + 1);
+        return sum / Math.Max(1, count);
+    }
+
+    private static double[] NormalizePaperLuminance(double[] gray, int width, int height, int bgRadius)
+    {
+        double[] integ = BuildIntegralImage(gray, width, height);
+        double[] norm = new double[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                double bg = Math.Max(QueryBoxMean(integ, width, height, x, y, bgRadius), 145.0);
+                norm[row + x] = Math.Clamp(gray[row + x] / bg * 255.0, 0.0, 255.0);
+            }
+        }
+        return norm;
+    }
+
+    private static void RemoveIsolatedSpeckles(bool[,] binary, int width, int height)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            int yMin = Math.Max(0, y - 1);
+            int yMax = Math.Min(height - 1, y + 1);
+            for (int x = 0; x < width; x++)
+            {
+                if (!binary[x, y]) continue;
+
+                int xMin = Math.Max(0, x - 1);
+                int xMax = Math.Min(width - 1, x + 1);
+                bool hasNeighbor = false;
+
+                for (int ny = yMin; ny <= yMax && !hasNeighbor; ny++)
+                {
+                    for (int nx = xMin; nx <= xMax; nx++)
+                    {
+                        if (nx == x && ny == y) continue;
+                        if (binary[nx, ny])
+                        {
+                            hasNeighbor = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!hasNeighbor)
+                    binary[x, y] = false;
+            }
+        }
+    }
+
+    private static double[] SeparableGaussianBlur(double[] input, int width, int height, double sigma)
+    {
+        int radius = Math.Max(1, (int)Math.Ceiling(sigma * 3.0));
+        double[] kernel = new double[radius * 2 + 1];
+        double sum = 0.0;
+        double invTwoSigmaSq = 1.0 / (2.0 * sigma * sigma);
+        for (int i = -radius; i <= radius; i++)
+        {
+            double w = Math.Exp(-(i * i) * invTwoSigmaSq);
+            kernel[i + radius] = w;
+            sum += w;
+        }
+        for (int i = 0; i < kernel.Length; i++)
+            kernel[i] /= sum;
+
+        double[] temp = new double[width * height];
+        double[] output = new double[width * height];
+
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                double acc = 0.0;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    int sx = Math.Clamp(x + k, 0, width - 1);
+                    acc += input[row + sx] * kernel[k + radius];
+                }
+                temp[row + x] = acc;
+            }
+        }
+
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                double acc = 0.0;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    int sy = Math.Clamp(y + k, 0, height - 1);
+                    acc += temp[sy * width + x] * kernel[k + radius];
+                }
+                output[row + x] = acc;
+            }
         }
 
         return output;
