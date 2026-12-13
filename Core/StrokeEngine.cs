@@ -1212,7 +1212,8 @@ public static class StrokeEngine
     private static byte[,] FindUncoveredMaskPixels(
         byte[,] fullMask,
         byte[,] boundaryMask,
-        IReadOnlyList<HumanStroke> strokes)
+        IReadOnlyList<HumanStroke> strokes,
+        bool allowAdjacentBoundaryCoverage = true)
     {
         int width = fullMask.GetLength(0);
         int height = fullMask.GetLength(1);
@@ -1258,26 +1259,140 @@ public static class StrokeEngine
             if (fullMask[x, y] == 0 || covered[x, y] != 0)
                 continue;
 
-            // Boundary pixels (rims, 1-2 px outlines, tiny eye dots) require exact pixel coverage
-            if (boundaryMask[x, y] != 0)
-            {
-                uncovered[x, y] = 1;
-                continue;
-            }
-
-            // Interior pixels are covered by a 2-px brush if at least 2 orthogonal neighbors are directly painted;
-            // pixels with <= 1 painted orthogonal neighbor indicate a real pinhole or unfilled pocket.
             int orthoCovered = 0;
             if (x > 0 && covered[x - 1, y] != 0) orthoCovered++;
             if (x + 1 < width && covered[x + 1, y] != 0) orthoCovered++;
             if (y > 0 && covered[x, y - 1] != 0) orthoCovered++;
             if (y + 1 < height && covered[x, y + 1] != 0) orthoCovered++;
 
+            // Boundary pixels: when allowAdjacentBoundaryCoverage is true (single-pass thin lines),
+            // a 2-px brush covers 4-adjacent 1-px neighbors cleanly without spawning 1-px micro-dots;
+            // isolated 2-px eye dots and genuinely missed segments have orthoCovered == 0 and are preserved.
+            if (boundaryMask[x, y] != 0)
+            {
+                if (!allowAdjacentBoundaryCoverage || orthoCovered == 0)
+                    uncovered[x, y] = 1;
+                continue;
+            }
+
+            // Interior pixels are covered by a 2-px brush if at least 2 orthogonal neighbors are directly painted;
+            // pixels with <= 1 painted orthogonal neighbor indicate a real pinhole or unfilled pocket.
             if (orthoCovered < 2)
                 uncovered[x, y] = 1;
         }
 
         return uncovered;
+    }
+
+    private static List<List<Vector2>> ExtractSinglePassThinChains(byte[,] thinMask, DrawSettings settings)
+    {
+        int width = thinMask.GetLength(0);
+        int height = thinMask.GetLength(1);
+        var chains = LineartExtractor.ExtractCenterlineSkeleton(thinMask, minContourLength: 1);
+
+        if (settings.SmartStitchStrokes && chains.Count > 1)
+        {
+            int gapPx = Math.Clamp(settings.MaxStitchGapPx, 1, 4);
+            chains = StitchTinyStrokes(chains, gapPx, maxCombinedPoints: 240);
+        }
+
+        // Preserve any tiny 1-3 px isolated eye dots / pixels that Zhang-Suen thinning may have erased
+        var hit = new byte[width, height];
+        for (int c = 0; c < chains.Count; c++)
+        {
+            var pts = chains[c];
+            if (pts is null) continue;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                int px = Math.Clamp((int)MathF.Round(pts[i].X), 0, width - 1);
+                int py = Math.Clamp((int)MathF.Round(pts[i].Y), 0, height - 1);
+                for (int oy = -2; oy <= 2; oy++)
+                {
+                    int ny = py + oy;
+                    if (ny < 0 || ny >= height) continue;
+                    for (int ox = -2; ox <= 2; ox++)
+                    {
+                        int nx = px + ox;
+                        if (nx >= 0 && nx < width)
+                            hit[nx, ny] = 1;
+                    }
+                }
+            }
+        }
+
+        byte[,] missed = new byte[width, height];
+        bool anyMissed = false;
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (thinMask[x, y] != 0 && hit[x, y] == 0)
+            {
+                missed[x, y] = 1;
+                anyMissed = true;
+            }
+        }
+
+        if (anyMissed)
+        {
+            var missedChains = GenerateDfsStrokes(
+                missed,
+                minChunkPixels: Math.Max(1, settings.MinChunkPixels),
+                edgeOnly: false,
+                smartStitch: true,
+                maxStitchGapPx: Math.Max(2, Math.Clamp(settings.MaxStitchGapPx, 0, 4)));
+            chains.AddRange(missedChains);
+        }
+
+        return chains;
+    }
+
+    private static void CoalesceZoneBrushTargets(IReadOnlyList<HumanStroke> plan, DrawSettings settings)
+    {
+        if (plan is null || plan.Count <= 1 || settings is null || !settings.AutoBrushSizeEnabled)
+            return;
+
+        int CountSwitches()
+        {
+            int switches = 0;
+            string? prev = null;
+            for (int i = 0; i < plan.Count; i++)
+            {
+                var hs = plan[i];
+                if (hs?.Points is null || hs.Points.Count == 0) continue;
+                var (defSize, _) = BrushToolHelper.ResolveTierBrushTargets(hs.Tier, settings);
+                string txt = BrushToolHelper.FormatBrushSize(hs.TargetBrushSize ?? defSize, settings.BrushSizeMin, settings.BrushSizeMax, settings.BrushSizeDecimals);
+                if (!string.Equals(prev, txt, StringComparison.Ordinal))
+                {
+                    switches++;
+                    prev = txt;
+                }
+            }
+            return switches;
+        }
+
+        if (CountSwitches() <= 8)
+            return;
+
+        // Pass 1: unify MacroStructure & SecondaryRegion lineart sizes across connected zones
+        for (int i = 0; i < plan.Count; i++)
+        {
+            var hs = plan[i];
+            if (hs is null) continue;
+            if (hs.Tier == StrokeTier.MacroStructure || hs.Tier == StrokeTier.SecondaryRegion)
+                hs.TargetBrushSize = settings.TierSizeSecondary;
+        }
+
+        if (CountSwitches() <= 8)
+            return;
+
+        // Pass 2: also unify MicroDetail lineart so multi-zone plans stay <= 8 Size switches while preserving Gesture / MarkerFill / CrossHatch sizes
+        for (int i = 0; i < plan.Count; i++)
+        {
+            var hs = plan[i];
+            if (hs is null) continue;
+            if (hs.Tier == StrokeTier.MicroDetail)
+                hs.TargetBrushSize = settings.TierSizeSecondary;
+        }
     }
 
     private static List<HumanStroke> FitBoundaryChainsHighFidelity(
@@ -1320,7 +1435,8 @@ public static class StrokeEngine
                 maxStrokeLengthPx: 450,
                 rng: rng,
                 defaultTier: defaultTier,
-                highFidelity: true)
+                highFidelity: true,
+                splitAtCorners: false)
             : new List<HumanStroke>();
 
         for (int i = 0; i < fitted.Count; i++)
@@ -1384,12 +1500,13 @@ public static class StrokeEngine
         DrawSettings settings,
         StrokeTier fallbackTier,
         int clusterId,
-        int? targetLayerIndex)
+        int? targetLayerIndex,
+        bool allowAdjacentBoundaryCoverage = true)
     {
         if (settings.AutoBrushSizeEnabled)
             return;
 
-        byte[,] uncovered = FindUncoveredMaskPixels(fullMask, boundaryMask, alreadyPlanned);
+        byte[,] uncovered = FindUncoveredMaskPixels(fullMask, boundaryMask, alreadyPlanned, allowAdjacentBoundaryCoverage);
         if (!HasAnyActivePixel(uncovered))
             return;
 
@@ -1398,7 +1515,7 @@ public static class StrokeEngine
             minChunkPixels: Math.Max(1, settings.MinChunkPixels),
             edgeOnly: false,
             smartStitch: true,
-            maxStitchGapPx: 2);
+            maxStitchGapPx: Math.Max(2, Math.Clamp(settings.MaxStitchGapPx, 0, 4)));
 
         for (int i = 0; i < fbChains.Count; i++)
         {
@@ -1431,19 +1548,35 @@ public static class StrokeEngine
         if (!HasAnyActivePixel(mask))
             return new List<HumanStroke>();
 
-        var (boundaryMask, interiorMask) = ArtisticFillEngine.SplitBoundaryAndInterior(mask);
+        // v2.7.0 Single-Pass Thin Pencil Lines + Solid Thick Regions:
+        // Thin 1-4 px pencil strokes get ONE clean centerline pass; thick >= 5 px solid areas keep exact 1-px perimeter + diagonal marker fill.
+        var (thinMask, thickMask) = ArtisticFillEngine.SplitThinAndThickRegions(mask);
+        bool hasThin = HasAnyActivePixel(thinMask);
+        bool hasThick = HasAnyActivePixel(thickMask);
+
         int minChunk = Math.Max(1, settings.MinChunkPixels);
         int gapPx = Math.Clamp(settings.MaxStitchGapPx, 0, 4);
 
-        var boundaryChains = GenerateDfsStrokes(
-            boundaryMask,
-            minChunkPixels: minChunk,
-            edgeOnly: false,
-            smartStitch: settings.SmartStitchStrokes,
-            maxStitchGapPx: gapPx);
+        var outlineChains = new List<List<Vector2>>();
+        if (hasThin)
+            outlineChains.AddRange(ExtractSinglePassThinChains(thinMask, settings));
+
+        byte[,]? thickInterior = null;
+        if (hasThick)
+        {
+            var (thickBoundary, thickInt) = ArtisticFillEngine.SplitBoundaryAndInterior(thickMask);
+            thickInterior = thickInt;
+            var thickChains = GenerateDfsStrokes(
+                thickBoundary,
+                minChunkPixels: minChunk,
+                edgeOnly: false,
+                smartStitch: settings.SmartStitchStrokes,
+                maxStitchGapPx: gapPx);
+            outlineChains.AddRange(thickChains);
+        }
 
         var fittedOutlines = FitBoundaryChainsHighFidelity(
-            boundaryChains,
+            outlineChains,
             mask,
             strength,
             jitterScale,
@@ -1456,19 +1589,20 @@ public static class StrokeEngine
             height,
             humanizeStrength: strength,
             includeGesturePass: includeGesturePass,
-            rng: rand);
+            rng: rand,
+            connectedFormOrder: true);
 
         int maxClusterId = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
 
-        if (settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask))
+        if (settings.HumanizeMarkerFill && thickInterior is not null && HasAnyActivePixel(thickInterior))
         {
             double fillDiaPx = settings.AutoBrushSizeEnabled
                 ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
                 : 0.0;
 
             var fills = BuildExactFillStrokesForMask(
-                mask,
-                interiorMask,
+                thickMask,
+                thickInterior,
                 settings,
                 strength,
                 fillDiaPx,
@@ -1480,16 +1614,18 @@ public static class StrokeEngine
                 maxClusterId = plan.Max(s => s.RegionClusterId);
         }
 
-        // Guarantee >= 96% pixel recall & 0% dropped micro-dots/pinholes
+        // Guarantee >= 96% pixel recall & 0% dropped micro-dots/pinholes without double-tracing 2-px thin lines
+        var (fullBoundary, _) = ArtisticFillEngine.SplitBoundaryAndInterior(mask);
         AppendUncoveredFallbackStrokes(
             plan,
             mask,
-            boundaryMask,
+            fullBoundary,
             plan,
             settings,
-            fallbackTier: settings.HumanizeMarkerFill && HasAnyActivePixel(interiorMask) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
+            fallbackTier: settings.HumanizeMarkerFill && thickInterior is not null && HasAnyActivePixel(thickInterior) ? StrokeTier.MarkerFill : StrokeTier.MicroDetail,
             clusterId: maxClusterId + 1,
-            targetLayerIndex: null);
+            targetLayerIndex: null,
+            allowAdjacentBoundaryCoverage: true);
 
         return plan;
     }
@@ -1546,6 +1682,7 @@ public static class StrokeEngine
                 rand);
 
             BrushToolHelper.AssignBrushTargets(boldStrokes, settings);
+            CoalesceZoneBrushTargets(boldStrokes, settings);
             for (int i = 0; i < boldStrokes.Count; i++)
             {
                 boldStrokes[i].TargetTransparencyPct = 0;
@@ -1589,6 +1726,7 @@ public static class StrokeEngine
                 rand);
 
             BrushToolHelper.AssignBrushTargets(plan, settings);
+            CoalesceZoneBrushTargets(plan, settings);
             return plan;
         }
 
@@ -1600,7 +1738,8 @@ public static class StrokeEngine
             jitterScale: jitterScale,
             maxStrokeLengthPx: 450,
             rng: rand,
-            highFidelity: true);
+            highFidelity: true,
+            splitAtCorners: false);
 
         plan = ArtistChoreographer.ChoreographStrokes(
             fitted,
@@ -1608,7 +1747,8 @@ public static class StrokeEngine
             maskBitmap.Height,
             humanizeStrength: strength,
             includeGesturePass: settings.HumanizeGesturePass,
-            rng: rand);
+            rng: rand,
+            connectedFormOrder: true);
 
         int maxStylizedCluster = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
 
@@ -1633,10 +1773,11 @@ public static class StrokeEngine
             byte[,] mask = ScanMask(maskBitmap, isColorMask: false);
             var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
             var fbFitted = FitBoundaryChainsHighFidelity(fallback, mask, strength, jitterScale, rand, StrokeTier.SecondaryRegion);
-            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, maskBitmap.Width, maskBitmap.Height, strength, includeGesturePass: false, rng: rand);
+            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, maskBitmap.Width, maskBitmap.Height, strength, includeGesturePass: false, rng: rand, connectedFormOrder: true);
         }
 
         BrushToolHelper.AssignBrushTargets(plan, settings);
+        CoalesceZoneBrushTargets(plan, settings);
         return plan;
     }
 
@@ -1680,22 +1821,34 @@ public static class StrokeEngine
             ? Math.Clamp(settings.TierSizeMarkerFill, settings.BrushSizeMin, settings.BrushSizeMax) * Math.Clamp(settings.MarkerFillPixelsPerUnit, 0.5, 100.0)
             : 0.0;
 
-        // 1. Build darkest / ink layer directly from its exact ColorLayer.MaskBitmap (Bot-quality fidelity)
+        // 1. Build darkest / ink layer directly from its exact ColorLayer.MaskBitmap (Bot-quality fidelity + v2.7.0 thin/thick split)
         List<HumanStroke> lineart;
         if (inkLayerIdx >= 0 && layers[inkLayerIdx].MaskBitmap is not null)
         {
             byte[,] inkMask = ScanMask(layers[inkLayerIdx].MaskBitmap, isColorMask: true);
-            var (inkBoundary, inkInterior) = ArtisticFillEngine.SplitBoundaryAndInterior(inkMask);
+            var (inkThin, inkThick) = ArtisticFillEngine.SplitThinAndThickRegions(inkMask);
+            bool hasInkThin = HasAnyActivePixel(inkThin);
+            bool hasInkThick = HasAnyActivePixel(inkThick);
 
-            var inkBoundaryChains = GenerateDfsStrokes(
-                inkBoundary,
-                minChunkPixels: minChunk,
-                edgeOnly: false,
-                smartStitch: settings.SmartStitchStrokes,
-                maxStitchGapPx: gapPx);
+            var inkOutlineChains = new List<List<Vector2>>();
+            if (hasInkThin)
+                inkOutlineChains.AddRange(ExtractSinglePassThinChains(inkThin, settings));
+
+            byte[,]? inkThickInterior = null;
+            if (hasInkThick)
+            {
+                var (inkThickBoundary, inkThickInt) = ArtisticFillEngine.SplitBoundaryAndInterior(inkThick);
+                inkThickInterior = inkThickInt;
+                inkOutlineChains.AddRange(GenerateDfsStrokes(
+                    inkThickBoundary,
+                    minChunkPixels: minChunk,
+                    edgeOnly: false,
+                    smartStitch: settings.SmartStitchStrokes,
+                    maxStitchGapPx: gapPx));
+            }
 
             var fittedInk = FitBoundaryChainsHighFidelity(
-                inkBoundaryChains,
+                inkOutlineChains,
                 inkMask,
                 strength,
                 jitterScale,
@@ -1708,7 +1861,8 @@ public static class StrokeEngine
                 canvasH,
                 humanizeStrength: strength,
                 includeGesturePass: settings.HumanizeGesturePass,
-                rng: rand);
+                rng: rand,
+                connectedFormOrder: true);
 
             for (int i = 0; i < lineart.Count; i++)
                 lineart[i].TargetLayerIndex = inkLayerIdx;
@@ -1716,38 +1870,39 @@ public static class StrokeEngine
             // If darkest layer also contains thick interior regions (dark hair/clothes/solid blocks),
             // generate tight diagonal marker fills for its interior so nothing looks hollow!
             var inkFills = new List<HumanStroke>();
-            if (settings.HumanizeMarkerFill && HasAnyActivePixel(inkInterior))
+            if (settings.HumanizeMarkerFill && inkThickInterior is not null && HasAnyActivePixel(inkThickInterior))
             {
                 inkFills.AddRange(BuildExactFillStrokesForMask(
-                    inkMask,
-                    inkInterior,
+                    inkThick,
+                    inkThickInterior,
                     settings,
                     strength,
                     fillBrushDiameterPx,
                     rand,
                     baseClusterOffset: 1));
             }
-            else if (!settings.HumanizeMarkerFill && HasAnyActivePixel(inkInterior))
+            else if (!settings.HumanizeMarkerFill && inkThickInterior is not null && HasAnyActivePixel(inkThickInterior))
             {
-                var intChains = GenerateDfsStrokes(inkInterior, minChunkPixels: minChunk, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: gapPx);
+                var intChains = GenerateDfsStrokes(inkThickInterior, minChunkPixels: minChunk, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: gapPx);
                 var intCsi = FitBoundaryChainsHighFidelity(intChains, inkMask, strength, jitterScale, rand, StrokeTier.MarkerFill);
                 int nextCid = 1;
                 inkFills.AddRange(ArtistChoreographer.ClusterStrokesSpatially(intCsi, canvasW, canvasH, strength, ref nextCid, rand));
             }
 
-            // Ensure 100% recall on ink layer (no pinholes or dropped 2-px dots)
+            // Ensure >= 96% recall on ink layer (no pinholes, dropped 2-px dots, or missing 2-px border rows)
+            var (inkFullBoundary, _) = ArtisticFillEngine.SplitBoundaryAndInterior(inkMask);
             var combinedInkCheck = new List<HumanStroke>(lineart.Count + inkFills.Count);
             combinedInkCheck.AddRange(lineart);
             combinedInkCheck.AddRange(inkFills);
             if (inkFills.Count > 0)
             {
                 int nextInkCid = inkFills.Max(s => s.RegionClusterId) + 1;
-                AppendUncoveredFallbackStrokes(inkFills, inkMask, inkBoundary, combinedInkCheck, settings, StrokeTier.MarkerFill, nextInkCid, inkLayerIdx);
+                AppendUncoveredFallbackStrokes(inkFills, inkMask, inkFullBoundary, combinedInkCheck, settings, StrokeTier.MarkerFill, nextInkCid, inkLayerIdx, allowAdjacentBoundaryCoverage: false);
             }
             else
             {
                 int nextLineCid = lineart.Count > 0 ? lineart.Max(s => s.RegionClusterId) + 1 : 1;
-                AppendUncoveredFallbackStrokes(lineart, inkMask, inkBoundary, combinedInkCheck, settings, StrokeTier.MicroDetail, nextLineCid, inkLayerIdx);
+                AppendUncoveredFallbackStrokes(lineart, inkMask, inkFullBoundary, combinedInkCheck, settings, StrokeTier.MicroDetail, nextLineCid, inkLayerIdx, allowAdjacentBoundaryCoverage: false);
             }
 
             for (int f = 0; f < inkFills.Count; f++)
@@ -1764,11 +1919,12 @@ public static class StrokeEngine
             var rawLineChains = sourceBitmap is not null
                 ? ExtractHumanizeRawChains(sourceBitmap, settings, minContourLen)
                 : new List<List<Vector2>>();
-            var fittedLineart = CsiCurveFitter.FitCsiStrokes(rawLineChains, strength, jitterScale, maxStrokeLengthPx: 450, rng: rand, highFidelity: true);
-            lineart = ArtistChoreographer.ChoreographStrokes(fittedLineart, canvasW, canvasH, strength, includeGesturePass: settings.HumanizeGesturePass, rng: rand);
+            var fittedLineart = CsiCurveFitter.FitCsiStrokes(rawLineChains, strength, jitterScale, maxStrokeLengthPx: 450, rng: rand, highFidelity: true, splitAtCorners: false);
+            lineart = ArtistChoreographer.ChoreographStrokes(fittedLineart, canvasW, canvasH, strength, includeGesturePass: settings.HumanizeGesturePass, rng: rand, connectedFormOrder: true);
         }
 
         BrushToolHelper.AssignBrushTargets(lineart, settings);
+        CoalesceZoneBrushTargets(lineart, settings);
 
         // 2. Build EVERY non-ink active color layer directly from its exact ColorLayer.MaskBitmap:
         //    exact perimeter contours first (zero white seams/halos) + tight diagonal marker fill + zero dropped micro-details
@@ -2297,8 +2453,8 @@ public static class StrokeEngine
             if (i + 1 < effective.Count)
             {
                 var next = effective[i + 1];
-                bool transition = next.Tier != hs.Tier || next.RegionClusterId != hs.RegionClusterId;
-                double humanGapMs = (transition ? 385.0 : 85.0) * delayScale;
+                bool zoneChanged = next.RegionClusterId != hs.RegionClusterId;
+                double humanGapMs = (zoneChanged ? 280.0 : 37.5) * delayScale;
 
                 if (settings.FreeDrawBypass)
                 {
@@ -3094,15 +3250,17 @@ public static class StrokeEngine
                             smartStitch: settings.SmartStitchStrokes,
                             maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
                     }
-                    var csi = CsiCurveFitter.FitCsiStrokes(rawChains, strength, jScale, maxStrokeLengthPx: 450, rng: rng);
+                    var csi = CsiCurveFitter.FitCsiStrokes(rawChains, strength, jScale, maxStrokeLengthPx: 450, rng: rng, splitAtCorners: false);
                     humanPlan = ArtistChoreographer.ChoreographStrokes(
                         csi,
                         maskBitmap.Width,
                         maskBitmap.Height,
                         strength,
                         includeGesturePass: settings.HumanizeGesturePass,
-                        rng: rng);
+                        rng: rng,
+                        connectedFormOrder: true);
                     BrushToolHelper.AssignBrushTargets(humanPlan, settings);
+                    CoalesceZoneBrushTargets(humanPlan, settings);
                 }
 
                 var activeBrushState = brushState ?? new BrushToolState();
@@ -3515,7 +3673,8 @@ public static class StrokeEngine
         int strokeIndex,
         int totalStrokes,
         Action<string>? onStatus,
-        Action<double, int, int>? onPointProgress)
+        Action<double, int, int>? onPointProgress,
+        bool fastIntraZoneHop = false)
     {
         if (stroke.Count == 0)
             return 0.0;
@@ -3545,35 +3704,53 @@ public static class StrokeEngine
                 Vector2 targetPos = new(x, y);
                 float dist = Vector2.Distance(curPos, targetPos);
 
-                var arc = BuildHumanizedArc(curPos, targetPos, strength, rng, allowOvershoot: allowOvershoot);
-                int subSteps = dist < 25f ? 1 : (dist < 100f ? 2 : 3);
-                int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
-                int microIdx = 0;
-
-                for (int i = 1; i < arc.Count && !_haltRequested && !SkipCurrentLayerRequested; i++)
+                bool isFastWristHop = fastIntraZoneHop && dist <= 16f;
+                if (isFastWristHop)
                 {
-                    Vector2 segStart = arc[i - 1];
-                    Vector2 segEnd = arc[i];
-                    for (int sub = 1; sub <= subSteps; sub++)
+                    // Crisp fast intra-zone wrist hop (subSteps = 1, 4-8 ms aim settle)
+                    int hopSteps = dist < 3f ? 1 : Math.Clamp((int)MathF.Round(dist * 0.30f), 2, 4);
+                    for (int h = 1; h <= hopSteps && !_haltRequested && !SkipCurrentLayerRequested; h++)
                     {
-                        if (_haltRequested || SkipCurrentLayerRequested) break;
-                        var pt = sub == subSteps
-                            ? segEnd
-                            : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
+                        var pt = Vector2.Lerp(curPos, targetPos, h / (float)hopSteps);
                         NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
-                        double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
-                        double homingSlow = u > 0.65 ? (u - 0.65) * 2.8 : (u < 0.25 ? (0.25 - u) * 1.6 : 0.0);
-                        long arcTick = (long)Math.Round((15_500.0 + 11_000.0 * homingSlow) * (0.88 + rng.NextDouble() * 0.24));
-                        await NativeInput.WaitTicks(arcTick);
-                        microIdx++;
+                        long hopTick = (long)Math.Round(10_500.0 * (0.85 + rng.NextDouble() * 0.30));
+                        await NativeInput.WaitTicks(hopTick);
+                    }
+                }
+                else
+                {
+                    var arc = BuildHumanizedArc(curPos, targetPos, strength, rng, allowOvershoot: allowOvershoot);
+                    int subSteps = dist < 25f ? 1 : (dist < 100f ? 2 : 3);
+                    int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
+                    int microIdx = 0;
+
+                    for (int i = 1; i < arc.Count && !_haltRequested && !SkipCurrentLayerRequested; i++)
+                    {
+                        Vector2 segStart = arc[i - 1];
+                        Vector2 segEnd = arc[i];
+                        for (int sub = 1; sub <= subSteps; sub++)
+                        {
+                            if (_haltRequested || SkipCurrentLayerRequested) break;
+                            var pt = sub == subSteps
+                                ? segEnd
+                                : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
+                            NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
+                            double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
+                            double homingSlow = u > 0.65 ? (u - 0.65) * 2.8 : (u < 0.25 ? (0.25 - u) * 1.6 : 0.0);
+                            long arcTick = (long)Math.Round((15_500.0 + 11_000.0 * homingSlow) * (0.88 + rng.NextDouble() * 0.24));
+                            await NativeInput.WaitTicks(arcTick);
+                            microIdx++;
+                        }
                     }
                 }
 
                 if (_haltRequested || SkipCurrentLayerRequested) break;
 
-                double aimSettleMs = dist < 20f
-                    ? (6.0 + rng.NextDouble() * 7.0)
-                    : (dist < 100f ? (12.0 + rng.NextDouble() * 12.0) : (22.0 + rng.NextDouble() * 22.0));
+                double aimSettleMs = isFastWristHop
+                    ? (4.0 + rng.NextDouble() * 4.0)
+                    : (dist < 20f
+                        ? (6.0 + rng.NextDouble() * 7.0)
+                        : (dist < 100f ? (12.0 + rng.NextDouble() * 12.0) : (22.0 + rng.NextDouble() * 22.0)));
                 NativeInput.MoveTo(x, y);
                 await NativeInput.WaitMs(aimSettleMs);
                 NativeInput.MouseDown(right: false);
@@ -3719,8 +3896,10 @@ public static class StrokeEngine
             int gestureStrokesDrawn = 0;
             bool gesturePhaseHandled = false;
             StrokeTier? prevTier = null;
+            int? prevClusterId = null;
             var activeBrushState = brushState ?? new BrushToolState();
             BrushToolHelper.AssignBrushTargets(strokes, settings);
+            CoalesceZoneBrushTargets(strokes, settings);
 
             for (int sIdx = 0; sIdx < strokes.Count; sIdx++)
             {
@@ -3809,6 +3988,7 @@ public static class StrokeEngine
                 }
 
                 int capturedIdx = sIdx;
+                bool sameZoneHop = prevClusterId.HasValue && prevClusterId.Value == hs.RegionClusterId;
                 double elapsedMs = await ExecuteHumanStrokePointsAsync(
                     hs.Points,
                     origin,
@@ -3836,12 +4016,14 @@ public static class StrokeEngine
                             Detail = $"{hs.Tier} · Stroke {capturedIdx + 1}/{strokes.Count} · Pt {ptNum}/{ptTotal}",
                             RemainingEta = FormatDuration(TimeSpan.FromSeconds(remSec))
                         });
-                    });
+                    },
+                    fastIntraZoneHop: sameZoneHop);
 
                 if (hs.Tier == StrokeTier.Gesture)
                     gestureStrokesDrawn++;
 
                 prevTier = hs.Tier;
+                prevClusterId = hs.RegionClusterId;
                 onStrokeCompleted?.Invoke(sIdx + 1, strokes.Count);
 
                 if (!_haltRequested && !SkipCurrentLayerRequested)
@@ -3856,10 +4038,10 @@ public static class StrokeEngine
                     if (sIdx + 1 < strokes.Count)
                     {
                         var nextHs = strokes[sIdx + 1];
-                        bool regionOrTierChanged = nextHs.Tier != hs.Tier || nextHs.RegionClusterId != hs.RegionClusterId;
-                        double rhythmGapMs = regionOrTierChanged
-                            ? (220.0 + rng.NextDouble() * 330.0) * delayScale
-                            : (40.0 + rng.NextDouble() * 90.0) * delayScale;
+                        bool zoneChanged = nextHs.RegionClusterId != hs.RegionClusterId;
+                        double rhythmGapMs = zoneChanged
+                            ? (180.0 + rng.NextDouble() * 200.0) * delayScale
+                            : (20.0 + rng.NextDouble() * 35.0) * delayScale;
 
                         double waitMs = Math.Max(cooldownMs, rhythmGapMs);
                         if (waitMs > 0.0)

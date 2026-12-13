@@ -43,6 +43,34 @@ public static class ArtisticFillEngine
         return (boundary, interior);
     }
 
+    public static (byte[,] ThinMask, byte[,] ThickMask) SplitThinAndThickRegions(byte[,] fullMask)
+    {
+        if (fullMask is null)
+            return (new byte[0, 0], new byte[0, 0]);
+
+        int width = fullMask.GetLength(0);
+        int height = fullMask.GetLength(1);
+        var thinMask = new byte[width, height];
+        var thickMask = new byte[width, height];
+        if (width <= 0 || height <= 0)
+            return (thinMask, thickMask);
+
+        byte[,] eroded = ErodeByRadius(fullMask, width, height, radius: 2);
+        byte[,] opened = DilateByRadius(eroded, width, height, radius: 2);
+
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (fullMask[x, y] == 0) continue;
+            if (opened[x, y] != 0)
+                thickMask[x, y] = 1;
+            else
+                thinMask[x, y] = 1;
+        }
+
+        return (thinMask, thickMask);
+    }
+
     public static List<HumanStroke> GenerateMarkerFillStrokes(
         byte[,] interiorMask,
         int scanlineStep = 3,

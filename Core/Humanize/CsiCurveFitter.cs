@@ -8,6 +8,7 @@ public static class CsiCurveFitter
 {
     private const float LegacyCornerDotThreshold = 0.70710678f; // cos(45 deg)
     private const float HighFidelityCornerDotThreshold = 0.81915204f; // cos(35 deg)
+    private const float HairpinFoldbackDotThreshold = -0.81915204f; // cos(145 deg)
 
     public static List<HumanStroke> FitCsiStrokes(
         IReadOnlyList<List<Vector2>> rawChains,
@@ -16,7 +17,8 @@ public static class CsiCurveFitter
         int maxStrokeLengthPx = 450,
         Random? rng = null,
         StrokeTier defaultTier = StrokeTier.SecondaryRegion,
-        bool highFidelity = true)
+        bool highFidelity = true,
+        bool splitAtCorners = true)
     {
         if (rawChains is null || rawChains.Count == 0)
             return new List<HumanStroke>();
@@ -42,49 +44,129 @@ public static class CsiCurveFitter
         float mergeRadius = (float)(3.5 + 4.5 * s);
         var merged = MergeTangentAlignedChains(working, mergeRadius, minTangentDot: 0.80f, maxMergedLengthPx: maxLenPx * 2.5f);
 
-        // 3. Split only at true geometric corners (> 35 deg in highFidelity, > 45 deg legacy) and exceptionally long spans
+        // 3. Fit CSI spans with exact sharp-corner preservation (> 35 deg in highFidelity, > 45 deg legacy)
         float cornerDotThreshold = highFidelity ? HighFidelityCornerDotThreshold : LegacyCornerDotThreshold;
-        var splitSegments = new List<List<Vector2>>(merged.Count);
-        for (int i = 0; i < merged.Count; i++)
-        {
-            var cornerParts = SplitAtTrueCorners(merged[i], cornerDotThreshold);
-            for (int j = 0; j < cornerParts.Count; j++)
-            {
-                var lengthBounded = SubdivideExcessivelyLong(cornerParts[j], maxLenPx);
-                splitSegments.AddRange(lengthBounded);
-            }
-        }
-
-        // 4. Staircase fairing (highFidelity) + RDP simplification + Centripetal Catmull-Rom (alpha = 0.5) + tier-aware OU drift
         float rdpEpsilon = highFidelity ? (0.35f + 0.25f * (float)s) : (float)(1.0 + 1.4 * s);
         float resampleStep = highFidelity ? (1.0f + 0.25f * (float)s) : (float)(1.8 + 0.4 * s);
         double defaultSpeed = GetDefaultSpeedMultiplier(defaultTier);
         bool allowOvershoot = defaultTier is StrokeTier.Gesture or StrokeTier.MacroStructure or StrokeTier.MarkerFill;
 
-        var result = new List<HumanStroke>(splitSegments.Count);
-        for (int i = 0; i < splitSegments.Count; i++)
+        List<Vector2>? FitSingleSpan(List<Vector2> seg)
         {
-            var seg = splitSegments[i];
-            if (seg.Count < 2) continue;
-
+            if (seg.Count < 2) return null;
             var prepped = highFidelity ? FairPixelStaircases(seg) : seg;
             var simplified = RamerDouglasPeucker(prepped, rdpEpsilon);
             var splinePts = FitCentripetalCatmullRom(simplified, resampleStep);
-            if (splinePts.Count < 2) continue;
+            if (splinePts.Count < 2) return null;
+            return ApplyTierHandDrift(splinePts, defaultTier, s, jScale, rand, highFidelity);
+        }
 
-            var drifted = ApplyTierHandDrift(splinePts, defaultTier, s, jScale, rand, highFidelity);
-            float arcLen = HumanStrokeGeometry.ComputeArcLength(drifted);
+        var result = new List<HumanStroke>(merged.Count);
 
-            result.Add(new HumanStroke
+        for (int i = 0; i < merged.Count; i++)
+        {
+            var cornerParts = SplitAtTrueCorners(merged[i], cornerDotThreshold);
+
+            if (splitAtCorners)
             {
-                Points = drifted,
-                Tier = defaultTier,
-                RegionClusterId = 0,
-                ArcLength = arcLen,
-                ImportanceScore = 0f,
-                AllowOvershoot = allowOvershoot,
-                SpeedMultiplier = defaultSpeed
-            });
+                for (int j = 0; j < cornerParts.Count; j++)
+                {
+                    var lengthBounded = SubdivideExcessivelyLong(cornerParts[j], maxLenPx);
+                    for (int k = 0; k < lengthBounded.Count; k++)
+                    {
+                        var fitted = FitSingleSpan(lengthBounded[k]);
+                        if (fitted is null || fitted.Count < 2) continue;
+                        result.Add(new HumanStroke
+                        {
+                            Points = fitted,
+                            Tier = defaultTier,
+                            RegionClusterId = 0,
+                            ArcLength = HumanStrokeGeometry.ComputeArcLength(fitted),
+                            ImportanceScore = 0f,
+                            AllowOvershoot = allowOvershoot,
+                            SpeedMultiplier = defaultSpeed
+                        });
+                    }
+                }
+            }
+            else
+            {
+                // Continuous sharp-corner sweep: break Catmull-Rom continuity AT every sharp corner vertex
+                // (preserving 0.000 px corner sharpness), then keep the pen DOWN across non-hairpin corners
+                // up to maxStrokeLengthPx to eliminate 2x-3x unnecessary pen-lifts.
+                List<Vector2>? currentStroke = null;
+                float currentLen = 0f;
+
+                void FlushCurrent()
+                {
+                    if (currentStroke is not null && currentStroke.Count >= 2)
+                    {
+                        result.Add(new HumanStroke
+                        {
+                            Points = currentStroke,
+                            Tier = defaultTier,
+                            RegionClusterId = 0,
+                            ArcLength = currentLen,
+                            ImportanceScore = 0f,
+                            AllowOvershoot = allowOvershoot,
+                            SpeedMultiplier = defaultSpeed
+                        });
+                    }
+                    currentStroke = null;
+                    currentLen = 0f;
+                }
+
+                for (int j = 0; j < cornerParts.Count; j++)
+                {
+                    var lengthBounded = SubdivideExcessivelyLong(cornerParts[j], maxLenPx);
+                    for (int k = 0; k < lengthBounded.Count; k++)
+                    {
+                        var fitted = FitSingleSpan(lengthBounded[k]);
+                        if (fitted is null || fitted.Count < 2) continue;
+
+                        float spanLen = HumanStrokeGeometry.ComputeArcLength(fitted);
+
+                        if (currentStroke is null)
+                        {
+                            currentStroke = fitted;
+                            currentLen = spanLen;
+                            continue;
+                        }
+
+                        bool exceedsMaxLen = (currentLen + spanLen) > maxLenPx;
+                        bool endpointsTouch = Vector2.DistanceSquared(currentStroke[^1], fitted[0]) <= 2.25f;
+                        bool isHairpin = false;
+                        if (endpointsTouch && currentStroke.Count >= 2 && fitted.Count >= 2)
+                        {
+                            Vector2 vIn = currentStroke[^1] - currentStroke[Math.Max(0, currentStroke.Count - 3)];
+                            Vector2 vOut = fitted[Math.Min(fitted.Count - 1, 2)] - fitted[0];
+                            float lIn = vIn.Length();
+                            float lOut = vOut.Length();
+                            if (lIn > 1e-4f && lOut > 1e-4f)
+                            {
+                                float dot = Vector2.Dot(vIn / lIn, vOut / lOut);
+                                isHairpin = dot < HairpinFoldbackDotThreshold;
+                            }
+                        }
+
+                        if (!endpointsTouch || exceedsMaxLen || isHairpin)
+                        {
+                            FlushCurrent();
+                            currentStroke = fitted;
+                            currentLen = spanLen;
+                        }
+                        else
+                        {
+                            bool sameVertex = Vector2.DistanceSquared(currentStroke[^1], fitted[0]) < 1e-4f;
+                            for (int p = sameVertex ? 1 : 0; p < fitted.Count; p++)
+                                currentStroke.Add(fitted[p]);
+                            currentLen += spanLen;
+                        }
+                    }
+                }
+
+                FlushCurrent();
+            }
         }
 
         return result;
