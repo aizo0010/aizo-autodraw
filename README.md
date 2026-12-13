@@ -11,15 +11,16 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
-- **Two Drawing Modes: Bot & Biomechanical Realistic Humanize (`v2.2`)**
+- **Two Drawing Modes: Bot & Artist-Grade Humanized Speedpaint Engine (`v2.3`)**
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision (100% untouched).
-  - **Realistic Humanize Mode:** Models natural human hand biomechanics while staying fast (~1.25×–1.55× Bot):
-    - **Asymmetric Minimum-Jerk Hover & Fitts's Law Micro-Overshoot:** Smooth wrist-arc travel that accelerates briskly, decelerates gently into the target, and occasionally adds a tiny corrective submovement on long jumps (`Realistic overshoot & follow-through` toggle).
-    - **Staircase Fairing & Ornstein-Uhlenbeck Drift:** Smooths 1-px pixel-grid staircases around straight/diagonal segments while preserving crisp corners, layered with continuous low-frequency postural drift and 3-band inharmonic tremor anchored cleanly to exact stroke endpoints.
-    - **Two-Thirds Power Law Anticipation & Muscle Momentum:** Looks ahead into upcoming curves so the cursor slows naturally *before* corners, with autocorrelated AR(1) velocity rhythm and length-aware tempo (careful short details vs. sweeping long curves).
-    - **Ergonomic Pull Bias, Attention Clustering & Natural Transitions:** Traces outlines first (`Sketch outlines first`), favors comfortable top-left → bottom-right pull strokes within focal clusters, uses tangential pen-down press-in, airborne pen-lift follow-through coast (zero extra ink), and subtle multi-scale eye-glance pauses.
-    - **Optional Pure-C# Auto-Canny Sketch Contours:** `5×5` Gaussian + median `sigma = 0.33` edge contour tracing for B&W line-art.
-  - **Humanize Strength (`10%–100%`) & Fine-Tuning (`Min Len`, `Jitter`, `Pacing`, `Realistic overshoot & follow-through`):** Set `Jitter = 0.0` for crisp contour-following strokes or `1.0` for natural organic hand drift; tune all parameters directly in the **General** tab when Humanize is active.
+  - **Artist-Grade Humanize Mode (`Artist Lineart`, `Shaded Sketch`, `Speedpaint Color`):** Draws like a real digital artist while staying fast and Free Draw safe:
+    - **Centerline Skeleton / XDoG / Auto-Canny Lineart Extraction:** Zhang-Suen topological thinning collapses thick black ink lines into single confident centerline strokes (never hollow double outlines), with optional **XDoG** tonal ink extraction and **Auto-Canny** contours.
+    - **CSI (C-S-I) Smooth Curve Fitting:** Merges tangent-aligned segments (`dot > 0.80`), splits only at true geometric corners (`> 45°`), simplifies via Ramer-Douglas-Peucker, resamples along centripetal Catmull-Rom splines, and applies tier-aware Ornstein-Uhlenbeck hand drift.
+    - **3-Tier Big-to-Small Artist Choreographer:** Blocks in major outer contours first (**Tier 1 Macro Structure**), works through spatially clustered medium regions (**Tier 2 Secondary Regions** with right-handed ergonomic pull bias), and finishes fine interior details (**Tier 3 Micro Detail**) — with optional **Loose Gesture Opener** arcs and **Undo Realism % (`0–10%`)** `Ctrl+Z` artist redraws.
+    - **Diagonal Marker Fills & Tonal Cross-Hatching:** Fills color regions with angled sweeping diagonal zig-zag strokes (`35°–55°`) instead of robotic horizontal scanlines, and layers multi-angle cross-hatching (`Hatch Density 1–5`) in **Shaded Sketch** mode while leaving highlights clean.
+    - **Single-Layer vs. Multi-Layer Speedpaint Workflow & Perceptual CIELAB Quantization:** Uses CIE Lab perceptual color matching for richer color layers. **Single Layer** paints diagonal color fills first and finishes with crisp dark CSI lineart on top; **Multi-Layer** draws global CSI lineart first so you can color on a layer below.
+    - **Biomechanical Motion & Tier Color-Coded Plan Preview:** Minimum-jerk hover arcs, Fitts's Law micro-overshoot, Two-Thirds Power Law corner anticipation, natural region/tier transition pauses, and a color-coded **Process Image** plan preview with accurate ETA.
+  - **Humanize Strength (`10%–100%`) & Fine-Tuning (`Style`, `Line Extractor`, `Canvas Mode`, `Diagonal Marker Fill`, `Loose Gesture Opener`, `Hatch Density`, `Undo %`, `Min Len`, `Jitter`, `Pacing`):** Configure quick Style & Canvas Mode right in **AutoColor**, or dial in every artist control in the **General** tab.
 - **Auto-Save Settings, Profiles, Custom Hotkeys & Update Check (`v2.0`)**
   - **Auto-Saved Settings & Named Profiles:** Automatically saves all settings (mode, timing, stitching, background skip, hotkeys, Hex macro, and swatches) across restarts, plus built-in & custom **Config Profiles** (*Free Draw Full Color*, *Free Draw Sketch*, *MS Paint Turbo*).
   - **Upgraded Live Progress HUD & Skip-Layer Hotkey:** Displays a non-activating live progress bar, overall `%`, real-time remaining ETA (`48% · ~4m 15s left`), and a **Skip Current Layer** hotkey (`]` by default) to jump straight to the next color mid-draw.
@@ -42,7 +43,7 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
     - **Turbo / Paint** — `2500` ticks / `50` ms, Free Draw Bypass OFF *(full speed for MS Paint, Gartic Phone, etc.)*
 - **Built-In Auto-Color Engine**
   - **Palette Swatches Mode:** Click **Pick Swatches from Screen** and click color buttons directly in your game to capture exact screen coordinates and RGB colors via Win32 `GetPixel`. Save and reload `.json` palettes anytime.
-  - **K-Means++ Quantize + Hex Macro Mode:** Quantizes any image into `2–64` optimal colors using perceptual Redmean color distance, with a one-click **Quick Pick Hex Input Box** button that builds a reliable color-switching macro.
+  - **K-Means++ Quantize + Hex Macro Mode:** Quantizes any image into `2–64` optimal colors using perceptual CIE Lab color distance, with a one-click **Quick Pick Hex Input Box** button that builds a reliable color-switching macro.
   - **Manual Pause Option:** Pause automatically between color layers if you prefer switching colors yourself.
 - **Layers & Optional Stroke Optimization**
   - **Optional Fast Fill (Zig-Zag) & Edge Outline:** Switch algorithms anytime in **General**, or enable optional 3×3 speckle denoising and white-threshold skipping in **AutoColor**.

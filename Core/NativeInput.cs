@@ -305,6 +305,38 @@ public static class NativeInput
             SendHardwareKey(vk, keyUp: true, isExtended: ext);
     }
 
+    public static async Task SendCtrlZAsync(CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows() || ct.IsCancellationRequested) return;
+
+        SendKeyDown(KeyCode.VcLeftControl);
+        try
+        {
+            await WaitMs(30);
+            if (ct.IsCancellationRequested) return;
+
+            SendKeyDown(KeyCode.VcZ);
+            try
+            {
+                await WaitMs(35);
+            }
+            finally
+            {
+                SendKeyUp(KeyCode.VcZ);
+            }
+
+            if (ct.IsCancellationRequested) return;
+            await WaitMs(25);
+        }
+        finally
+        {
+            SendKeyUp(KeyCode.VcLeftControl);
+        }
+
+        if (!ct.IsCancellationRequested)
+            await WaitMs(35);
+    }
+
     public static void TypeTextHardware(
         string? text,
         bool humanize = false,

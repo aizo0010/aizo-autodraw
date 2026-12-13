@@ -10,7 +10,7 @@ public record UpdateInfo(string TagName, string Version, string ReleaseUrl);
 
 public static class UpdateChecker
 {
-    public const string CurrentVersion = "2.2.0";
+    public const string CurrentVersion = "2.3.0";
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/aizo0010/aizo-autodraw/releases/latest";
 
     private static readonly HttpClient Client = CreateHttpClient();

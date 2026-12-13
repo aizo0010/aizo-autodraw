@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using AizoAutoDraw.Core.Humanize;
 using Avalonia.Input;
 using Newtonsoft.Json;
 using SharpHook.Native;
@@ -153,6 +154,13 @@ public class AppSettings
     public bool HumanizeOvershoot { get; set; } = true;
     public double HumanizeJitterScale { get; set; } = 1.0;
     public double HumanizeDelayScale { get; set; } = 1.0;
+    public HumanizeStyle HumanizeStyle { get; set; } = HumanizeStyle.SpeedpaintColor;
+    public HumanizeLineExtractor HumanizeLineExtractor { get; set; } = HumanizeLineExtractor.CenterlineSkeleton;
+    public HumanizeCanvasType HumanizeCanvasType { get; set; } = HumanizeCanvasType.SingleLayer;
+    public bool HumanizeMarkerFill { get; set; } = true;
+    public int HumanizeHatchDensity { get; set; } = 3;
+    public int HumanizeUndoRealismPct { get; set; } = 0;
+    public bool HumanizeGesturePass { get; set; } = false;
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public bool SmartStitchStrokes { get; set; } = true;
     public int MaxStitchGapPx { get; set; } = 2;
@@ -196,6 +204,13 @@ public class AppSettings
         HumanizeOvershoot = HumanizeOvershoot,
         HumanizeJitterScale = HumanizeJitterScale,
         HumanizeDelayScale = HumanizeDelayScale,
+        HumanizeStyle = HumanizeStyle,
+        HumanizeLineExtractor = HumanizeLineExtractor,
+        HumanizeCanvasType = HumanizeCanvasType,
+        HumanizeMarkerFill = HumanizeMarkerFill,
+        HumanizeHatchDensity = HumanizeHatchDensity,
+        HumanizeUndoRealismPct = HumanizeUndoRealismPct,
+        HumanizeGesturePass = HumanizeGesturePass,
         Algorithm = Algorithm,
         SmartStitchStrokes = SmartStitchStrokes,
         MaxStitchGapPx = MaxStitchGapPx,

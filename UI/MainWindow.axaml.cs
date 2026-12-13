@@ -18,6 +18,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AizoAutoDraw.Core;
+using AizoAutoDraw.Core.Humanize;
 using Newtonsoft.Json;
 using SharpHook;
 using SharpHook.Native;
@@ -52,6 +53,7 @@ public partial class MainWindow : Window
     private SKBitmap? _rawBitmap;
     private SKBitmap? _resizedBitmap;
     private SKBitmap? _monoProcessedBitmap;
+    private SKBitmap? _humanizePreviewBitmap;
     private AutoColorResult? _autoColorResult;
     private Bitmap? _displayedBitmap;
 
@@ -165,6 +167,15 @@ public partial class MainWindow : Window
             ApplyHumanizeStrength((int)Math.Round(AutoColorHumanizeSlider.Value));
         GeneralHumanizeSlider.ValueChanged += (_, _) =>
             ApplyHumanizeStrength((int)Math.Round(GeneralHumanizeSlider.Value));
+
+        AutoColorHumanizeStyleCombo.SelectionChanged += (_, _) =>
+            ApplyHumanizeStyle((HumanizeStyle)Math.Clamp(AutoColorHumanizeStyleCombo.SelectedIndex, 0, 2));
+        GeneralHumanizeStyleCombo.SelectionChanged += (_, _) =>
+            ApplyHumanizeStyle((HumanizeStyle)Math.Clamp(GeneralHumanizeStyleCombo.SelectedIndex, 0, 2));
+        AutoColorHumanizeCanvasCombo.SelectionChanged += (_, _) =>
+            ApplyHumanizeCanvasType((HumanizeCanvasType)Math.Clamp(AutoColorHumanizeCanvasCombo.SelectedIndex, 0, 1));
+        GeneralHumanizeCanvasCombo.SelectionChanged += (_, _) =>
+            ApplyHumanizeCanvasType((HumanizeCanvasType)Math.Clamp(GeneralHumanizeCanvasCombo.SelectedIndex, 0, 1));
 
         // Timing controls (Interval ticks / Click Delay ms) & Speed Presets
         IntervalTicksInput.TextChanged += (_, _) =>
@@ -421,6 +432,13 @@ public partial class MainWindow : Window
             HumanizeJitterScale = draw.HumanizeJitterScale,
             HumanizeDelayScale = draw.HumanizeDelayScale,
             HumanizeOvershoot = draw.HumanizeOvershoot,
+            HumanizeStyle = draw.HumanizeStyle,
+            HumanizeLineExtractor = draw.HumanizeLineExtractor,
+            HumanizeCanvasType = draw.HumanizeCanvasType,
+            HumanizeMarkerFill = draw.HumanizeMarkerFill,
+            HumanizeHatchDensity = draw.HumanizeHatchDensity,
+            HumanizeUndoRealismPct = draw.HumanizeUndoRealismPct,
+            HumanizeGesturePass = draw.HumanizeGesturePass,
             Algorithm = draw.Algorithm,
             SmartStitchStrokes = draw.SmartStitchStrokes,
             MaxStitchGapPx = draw.MaxStitchGapPx,
@@ -457,6 +475,13 @@ public partial class MainWindow : Window
         ApplyHotkeysToEngineAndUi();
 
         ApplyHumanizeStrength(cfg.HumanizeStrengthPct);
+        ApplyHumanizeStyle(cfg.HumanizeStyle);
+        HumanizeLineExtractorCombo.SelectedIndex = Math.Clamp((int)cfg.HumanizeLineExtractor, 0, 2);
+        ApplyHumanizeCanvasType(cfg.HumanizeCanvasType);
+        HumanizeMarkerFillCheck.IsChecked = cfg.HumanizeMarkerFill;
+        HumanizeHatchDensityInput.Text = Math.Clamp(cfg.HumanizeHatchDensity, 1, 5).ToString(CultureInfo.InvariantCulture);
+        HumanizeUndoRealismInput.Text = Math.Clamp(cfg.HumanizeUndoRealismPct, 0, 10).ToString(CultureInfo.InvariantCulture);
+        HumanizeGesturePassCheck.IsChecked = cfg.HumanizeGesturePass;
         ApplyDrawMode(cfg.Mode, announce: false);
 
         HumanizeContourFirstCheck.IsChecked = cfg.HumanizeContourFirst;
@@ -790,6 +815,52 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string FormatHumanizeStyleName(HumanizeStyle style) =>
+        style switch
+        {
+            HumanizeStyle.ArtistLineart => "Artist Lineart",
+            HumanizeStyle.ShadedSketch => "Shaded Sketch",
+            _ => "Speedpaint Color"
+        };
+
+    private void ApplyHumanizeStyle(HumanizeStyle style)
+    {
+        if (_syncingDrawModeControls) return;
+        _syncingDrawModeControls = true;
+        try
+        {
+            int idx = Math.Clamp((int)style, 0, 2);
+            if (AutoColorHumanizeStyleCombo is not null && AutoColorHumanizeStyleCombo.SelectedIndex != idx)
+                AutoColorHumanizeStyleCombo.SelectedIndex = idx;
+            if (GeneralHumanizeStyleCombo is not null && GeneralHumanizeStyleCombo.SelectedIndex != idx)
+                GeneralHumanizeStyleCombo.SelectedIndex = idx;
+            if (HumanizeHatchDensityPanel is not null)
+                HumanizeHatchDensityPanel.IsVisible = style == HumanizeStyle.ShadedSketch;
+        }
+        finally
+        {
+            _syncingDrawModeControls = false;
+        }
+    }
+
+    private void ApplyHumanizeCanvasType(HumanizeCanvasType canvasType)
+    {
+        if (_syncingDrawModeControls) return;
+        _syncingDrawModeControls = true;
+        try
+        {
+            int idx = Math.Clamp((int)canvasType, 0, 1);
+            if (AutoColorHumanizeCanvasCombo is not null && AutoColorHumanizeCanvasCombo.SelectedIndex != idx)
+                AutoColorHumanizeCanvasCombo.SelectedIndex = idx;
+            if (GeneralHumanizeCanvasCombo is not null && GeneralHumanizeCanvasCombo.SelectedIndex != idx)
+                GeneralHumanizeCanvasCombo.SelectedIndex = idx;
+        }
+        finally
+        {
+            _syncingDrawModeControls = false;
+        }
+    }
+
     private void UpdateSmartStitchState()
     {
         if (StitchGapInput is null || StitchGapRow is null || SmartStitchCheck is null) return;
@@ -982,7 +1053,7 @@ public partial class MainWindow : Window
     private async Task SaveProcessedImageAsync()
     {
         SKBitmap? toSave = AutoColorEnableCheck.IsChecked == true
-            ? _autoColorResult?.QuantizedPreview
+            ? (_humanizePreviewBitmap ?? _autoColorResult?.QuantizedPreview)
             : _monoProcessedBitmap;
         toSave ??= _resizedBitmap;
         if (toSave is null) return;
@@ -1017,6 +1088,8 @@ public partial class MainWindow : Window
         if (ResumeLayersBtn is not null)
             ResumeLayersBtn.IsVisible = false;
         ColorLayers.Clear();
+        _humanizePreviewBitmap?.Dispose();
+        _humanizePreviewBitmap = null;
         _autoColorResult?.Dispose();
         _autoColorResult = null;
         _monoProcessedBitmap?.Dispose();
@@ -1326,12 +1399,23 @@ public partial class MainWindow : Window
             ? Math.Clamp(js, 0.0, 2.0) : 1.0;
         double delayScale = double.TryParse(HumanizeDelayInput.Text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var ds)
             ? Math.Clamp(ds, 0.5, 2.0) : 1.0;
+        int hatchDensity = int.TryParse(HumanizeHatchDensityInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var hd)
+            ? Math.Clamp(hd, 1, 5) : 3;
+        int undoRealismPct = int.TryParse(HumanizeUndoRealismInput.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ur)
+            ? Math.Clamp(ur, 0, 10) : 0;
 
         return new DrawSettings
         {
             Algorithm = (DrawAlgorithm)Math.Clamp(AlgorithmCombo.SelectedIndex, 0, 2),
             Mode = _drawMode,
             HumanizeStrength = Math.Clamp(_humanizeStrengthPct / 100.0, 0.1, 1.0),
+            HumanizeStyle = (HumanizeStyle)Math.Clamp(GeneralHumanizeStyleCombo.SelectedIndex, 0, 2),
+            HumanizeLineExtractor = (HumanizeLineExtractor)Math.Clamp(HumanizeLineExtractorCombo.SelectedIndex, 0, 2),
+            HumanizeCanvasType = (HumanizeCanvasType)Math.Clamp(GeneralHumanizeCanvasCombo.SelectedIndex, 0, 1),
+            HumanizeMarkerFill = HumanizeMarkerFillCheck.IsChecked == true,
+            HumanizeHatchDensity = hatchDensity,
+            HumanizeUndoRealismPct = undoRealismPct,
+            HumanizeGesturePass = HumanizeGesturePassCheck.IsChecked == true,
             HumanizeContourFirst = HumanizeContourFirstCheck.IsChecked == true,
             HumanizeOvershoot = HumanizeOvershootCheck.IsChecked == true,
             HumanizeMinContourLength = minContourLen,
@@ -1402,7 +1486,114 @@ public partial class MainWindow : Window
             }
 
             _autoColorResult = ColorEngine.GenerateColorLayers(_resizedBitmap, opts);
-            int totalStrokes = 0;
+            int totalPx = _autoColorResult.Layers.Sum(l => l.PixelCount);
+            if (_autoColorResult.Layers.Count == 0)
+            {
+                if (showErrors)
+                {
+                    MainTabControl.SelectedIndex = 0;
+                    SetStatus("No drawable pixels found. Lower White Skip Threshold or uncheck Skip white.", isWarning: true);
+                }
+                return false;
+            }
+
+            if (drawSettings.Mode == DrawMode.Humanize)
+            {
+                List<HumanStroke> previewPlan;
+                int totalStrokes;
+
+                if (drawSettings.HumanizeStyle == HumanizeStyle.SpeedpaintColor)
+                {
+                    var (lineart, layerFills) = StrokeEngine.BuildHumanizedColorSpeedpaintPlan(
+                        _resizedBitmap, _autoColorResult.Layers, drawSettings, new Random(42));
+
+                    for (int idx = 0; idx < _autoColorResult.Layers.Count; idx++)
+                    {
+                        var layer = _autoColorResult.Layers[idx];
+                        IReadOnlyList<HumanStroke> fills = layerFills.TryGetValue(idx, out var list)
+                            ? list
+                            : Array.Empty<HumanStroke>();
+                        if (drawSettings.FreeDrawBypass && fills.Count > 0)
+                            fills = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(fills);
+                        layer.StrokeCount = fills.Count;
+                        layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(fills, drawSettings, layerCount: 1);
+                        ColorLayers.Add(layer);
+                    }
+
+                    previewPlan = StrokeEngine.OrderSpeedpaintPlanStrokes(
+                        lineart, layerFills, _autoColorResult.Layers, drawSettings.HumanizeCanvasType);
+                    if (drawSettings.FreeDrawBypass)
+                        previewPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(previewPlan);
+                    totalStrokes = previewPlan.Count;
+                }
+                else
+                {
+                    previewPlan = new List<HumanStroke>();
+                    double strength = Math.Clamp(drawSettings.HumanizeStrength, 0.1, 1.0);
+                    double jScale = Math.Clamp(drawSettings.HumanizeJitterScale, 0.0, 2.0);
+                    int minLen = Math.Clamp(drawSettings.HumanizeMinContourLength, 1, 50);
+                    var planRng = new Random(42);
+
+                    foreach (var layer in _autoColorResult.Layers)
+                    {
+                        byte[,] layerMask = StrokeEngine.ScanMask(layer.MaskBitmap, isColorMask: true);
+                        var rawChains = LineartExtractor.ExtractCenterlineSkeleton(layerMask, minContourLength: minLen);
+                        if (rawChains.Count == 0)
+                        {
+                            rawChains = StrokeEngine.GenerateDfsStrokes(
+                                layerMask,
+                                minChunkPixels: Math.Max(1, drawSettings.MinChunkPixels),
+                                edgeOnly: false,
+                                smartStitch: drawSettings.SmartStitchStrokes,
+                                maxStitchGapPx: Math.Clamp(drawSettings.MaxStitchGapPx, 0, 4));
+                        }
+                        var csi = CsiCurveFitter.FitCsiStrokes(rawChains, strength, jScale, maxStrokeLengthPx: 450, rng: planRng);
+                        var layerPlan = ArtistChoreographer.ChoreographStrokes(
+                            csi, layer.MaskBitmap.Width, layer.MaskBitmap.Height, strength,
+                            includeGesturePass: drawSettings.HumanizeGesturePass, rng: planRng);
+                        if (drawSettings.FreeDrawBypass)
+                            layerPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(layerPlan);
+
+                        layer.StrokeCount = layerPlan.Count;
+                        layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(layerPlan, drawSettings, layerCount: 1);
+                        previewPlan.AddRange(layerPlan);
+                        ColorLayers.Add(layer);
+                    }
+
+                    if (drawSettings.HumanizeStyle == HumanizeStyle.ShadedSketch)
+                    {
+                        var hatches = ArtisticFillEngine.GenerateCrossHatchStrokes(
+                            _resizedBitmap,
+                            hatchDensity: Math.Clamp(drawSettings.HumanizeHatchDensity, 1, 5),
+                            humanizeStrength: strength,
+                            minStrokePoints: Math.Max(3, minLen),
+                            rng: planRng);
+                        if (drawSettings.FreeDrawBypass)
+                            hatches = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(hatches);
+                        previewPlan.AddRange(hatches);
+                    }
+
+                    totalStrokes = previewPlan.Count;
+                }
+
+                _humanizePreviewBitmap?.Dispose();
+                _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(_resizedBitmap.Width, _resizedBitmap.Height, previewPlan);
+                UpdateDisplayedBitmap(_humanizePreviewBitmap);
+
+                var totalEta = StrokeEngine.EstimateDrawDuration(previewPlan, drawSettings, ColorLayers.Count);
+                string etaText = StrokeEngine.FormatDuration(totalEta);
+                string bgNote = _autoColorResult.AutoSkippedBackgroundPixels > 0 && !string.IsNullOrEmpty(_autoColorResult.DetectedBackgroundHex)
+                    ? $" · skipped {_autoColorResult.DetectedBackgroundHex} bg"
+                    : "";
+                string oversizeTip = totalEta.TotalMinutes >= 30.0 && Math.Max(_resizedBitmap.Width, _resizedBitmap.Height) > 360
+                    ? " (Tip: click Fit 300px!)"
+                    : "";
+                string styleTag = FormatHumanizeStyleName(drawSettings.HumanizeStyle);
+                SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · {styleTag}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px{bgNote}).{oversizeTip}");
+                return true;
+            }
+
+            int botTotalStrokes = 0;
             var allStrokePointCounts = new List<int>();
             foreach (var layer in _autoColorResult.Layers)
             {
@@ -1417,90 +1608,78 @@ public partial class MainWindow : Window
                     null,
                     drawSettings.SmartStitchStrokes,
                     drawSettings.MaxStitchGapPx,
-                    contourFirst: drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeContourFirst,
-                    minContourLength: drawSettings.Mode == DrawMode.Humanize ? drawSettings.HumanizeMinContourLength : 1);
+                    contourFirst: false,
+                    minContourLength: 1);
                 if (drawSettings.FreeDrawBypass)
                     layerStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(layerStrokes);
 
                 layer.StrokeCount = layerStrokes.Count;
                 layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(
                     layerStrokes.Select(s => s.Count), drawSettings, layerCount: 1);
-                totalStrokes += layerStrokes.Count;
+                botTotalStrokes += layerStrokes.Count;
                 foreach (var st in layerStrokes)
                     allStrokePointCounts.Add(st.Count);
                 ColorLayers.Add(layer);
             }
 
             UpdateDisplayedBitmap(_autoColorResult.QuantizedPreview);
-            int totalPx = _autoColorResult.Layers.Sum(l => l.PixelCount);
-            if (ColorLayers.Count == 0)
-            {
-                if (showErrors)
-                {
-                    MainTabControl.SelectedIndex = 0;
-                    SetStatus("No drawable pixels found. Lower White Skip Threshold or uncheck Skip white.", isWarning: true);
-                }
-                return false;
-            }
-            var totalEta = StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count);
-            string etaText = StrokeEngine.FormatDuration(totalEta);
-            string bgNote = _autoColorResult.AutoSkippedBackgroundPixels > 0 && !string.IsNullOrEmpty(_autoColorResult.DetectedBackgroundHex)
+            var botTotalEta = StrokeEngine.EstimateDrawDuration(allStrokePointCounts, drawSettings, ColorLayers.Count);
+            string botEtaText = StrokeEngine.FormatDuration(botTotalEta);
+            string botBgNote = _autoColorResult.AutoSkippedBackgroundPixels > 0 && !string.IsNullOrEmpty(_autoColorResult.DetectedBackgroundHex)
                 ? $" · skipped {_autoColorResult.DetectedBackgroundHex} bg"
                 : "";
-            string oversizeTip = totalEta.TotalMinutes >= 30.0 && Math.Max(_resizedBitmap.Width, _resizedBitmap.Height) > 360
+            string botOversizeTip = botTotalEta.TotalMinutes >= 30.0 && Math.Max(_resizedBitmap.Width, _resizedBitmap.Height) > 360
                 ? " (Tip: click Fit 300px!)"
                 : "";
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {totalStrokes:N0} strokes (~{etaText} est., {totalPx:N0} px{bgNote}).{oversizeTip}");
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}]: {ColorLayers.Count} layers · {botTotalStrokes:N0} strokes (~{botEtaText} est., {totalPx:N0} px{botBgNote}).{botOversizeTip}");
             return true;
         }
         else
         {
-            List<List<Vector2>> monoStrokes;
-            if (drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch)
+            if (drawSettings.Mode == DrawMode.Humanize)
             {
-                var rawContours = StrokeEngine.ExtractAutoCannyContours(
-                    _resizedBitmap,
-                    sigma: 0.33,
-                    minContourLength: drawSettings.HumanizeMinContourLength);
-                monoStrokes = StrokeEngine.HumanizeStrokeOrderAndSegmentation(
-                    rawContours, drawSettings.HumanizeStrength, new Random(42));
-                _monoProcessedBitmap = StrokeEngine.RenderContoursPreview(_resizedBitmap.Width, _resizedBitmap.Height, monoStrokes);
-                UpdateDisplayedBitmap(_monoProcessedBitmap);
-            }
-            else
-            {
-                byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
-                _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
-                    _resizedBitmap,
-                    maxThreshold: thresh,
-                    alphaThreshold: 128,
-                    invert: BwInvertCheck.IsChecked == true,
-                    outlineOnly: BwOutlineCheck.IsChecked == true);
+                var monoPlan = StrokeEngine.BuildHumanizedMonoPlan(_resizedBitmap, drawSettings, new Random(42));
+                if (drawSettings.FreeDrawBypass)
+                    monoPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(monoPlan);
 
+                _monoProcessedBitmap = StrokeEngine.RenderHumanPlanPreview(_resizedBitmap.Width, _resizedBitmap.Height, monoPlan);
                 UpdateDisplayedBitmap(_monoProcessedBitmap);
-                monoStrokes = StrokeEngine.BuildStrokes(
-                    _monoProcessedBitmap,
-                    isColorMask: false,
-                    drawSettings.Algorithm,
-                    Math.Max(1, drawSettings.MinChunkPixels / 2),
-                    drawSettings.ScanlineStep,
-                    drawSettings.Mode,
-                    drawSettings.HumanizeStrength,
-                    null,
-                    drawSettings.SmartStitchStrokes,
-                    drawSettings.MaxStitchGapPx,
-                    contourFirst: drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeContourFirst,
-                    minContourLength: drawSettings.Mode == DrawMode.Humanize ? drawSettings.HumanizeMinContourLength : 1);
+
+                string humanEta = StrokeEngine.FormatDuration(
+                    StrokeEngine.EstimateDrawDuration(monoPlan, drawSettings, 1));
+                string styleTag = FormatHumanizeStyleName(drawSettings.HumanizeStyle);
+                SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · {styleTag}]: {monoPlan.Count:N0} strokes (~{humanEta} est.).");
+                return true;
             }
+
+            byte thresh = (byte)Math.Clamp((int)Math.Round(BwThresholdSlider.Value), 1, 254);
+            _monoProcessedBitmap = ColorEngine.ProcessMonochrome(
+                _resizedBitmap,
+                maxThreshold: thresh,
+                alphaThreshold: 128,
+                invert: BwInvertCheck.IsChecked == true,
+                outlineOnly: BwOutlineCheck.IsChecked == true);
+
+            UpdateDisplayedBitmap(_monoProcessedBitmap);
+            var monoStrokes = StrokeEngine.BuildStrokes(
+                _monoProcessedBitmap,
+                isColorMask: false,
+                drawSettings.Algorithm,
+                Math.Max(1, drawSettings.MinChunkPixels / 2),
+                drawSettings.ScanlineStep,
+                drawSettings.Mode,
+                drawSettings.HumanizeStrength,
+                null,
+                drawSettings.SmartStitchStrokes,
+                drawSettings.MaxStitchGapPx,
+                contourFirst: false,
+                minContourLength: 1);
             if (drawSettings.FreeDrawBypass)
                 monoStrokes = StrokeEngine.EnforceFreeDrawMaxStrokeLength(monoStrokes);
 
             string monoEta = StrokeEngine.FormatDuration(
                 StrokeEngine.EstimateDrawDuration(monoStrokes.Select(st => st.Count), drawSettings, 1));
-            string sketchTag = drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch
-                ? " · Auto-Canny Sketch"
-                : " · B&W";
-            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)}{sketchTag}]: {monoStrokes.Count:N0} strokes (~{monoEta} est.).");
+            SetStatus($"Ready [{FormatDrawModeLabel(drawSettings)} · B&W]: {monoStrokes.Count:N0} strokes (~{monoEta} est.).");
             return true;
         }
     }
@@ -1530,7 +1709,12 @@ public partial class MainWindow : Window
 
     private void ShowFullPreview()
     {
-        if (_autoColorResult?.QuantizedPreview is not null)
+        if (_humanizePreviewBitmap is not null && AutoColorEnableCheck.IsChecked == true && _drawMode == DrawMode.Humanize)
+        {
+            UpdateDisplayedBitmap(_humanizePreviewBitmap);
+            SetStatus($"Showing full artist plan preview ({ColorLayers.Count} layers).");
+        }
+        else if (_autoColorResult?.QuantizedPreview is not null)
         {
             UpdateDisplayedBitmap(_autoColorResult.QuantizedPreview);
             SetStatus($"Showing full preview ({ColorLayers.Count} layers).");
@@ -1636,6 +1820,7 @@ public partial class MainWindow : Window
 
                 var actionsSnapshot = MacroActions.ToList();
                 var previewBmp = _autoColorResult!.QuantizedPreview;
+                var sourceSnap = _resizedBitmap?.Copy();
 
                 var overlay = new OverlayPreviewWindow
                 {
@@ -1644,14 +1829,18 @@ public partial class MainWindow : Window
                 };
                 overlay.ShowForAlignment(
                     previewBmp,
-                    onStart: origin => StartColorDrawTask(activeLayers, mode, actionsSnapshot, origin, drawSettings, previewBmp.Width, previewBmp.Height),
-                    onCancel: RestoreMainWindow);
+                    onStart: origin => StartColorDrawTask(activeLayers, mode, actionsSnapshot, origin, drawSettings, previewBmp.Width, previewBmp.Height, sourceSnap),
+                    onCancel: () =>
+                    {
+                        sourceSnap?.Dispose();
+                        RestoreMainWindow();
+                    });
                 WindowState = WindowState.Minimized;
             }
             else
             {
                 var monoPreviewBmp = _monoProcessedBitmap!;
-                var monoSourceBmp = drawSettings.Mode == DrawMode.Humanize && drawSettings.HumanizeCannySketch && _resizedBitmap is not null
+                var monoSourceBmp = drawSettings.Mode == DrawMode.Humanize && _resizedBitmap is not null
                     ? _resizedBitmap
                     : monoPreviewBmp;
 
@@ -1681,7 +1870,8 @@ public partial class MainWindow : Window
         Vector2 origin,
         DrawSettings settings,
         int width,
-        int height)
+        int height,
+        SKBitmap? sourceSnapshot = null)
     {
         string modeLabel = FormatDrawModeLabel(settings);
         string hudHotkeys = FormatHudHotkeyHint();
@@ -1710,7 +1900,8 @@ public partial class MainWindow : Window
                     settings,
                     onHudStatus,
                     onHudProgress,
-                    onLayerCompleted: doneLayer => runCompleted.Add(doneLayer));
+                    onLayerCompleted: doneLayer => runCompleted.Add(doneLayer),
+                    sourceBitmap: sourceSnapshot);
 
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -1749,6 +1940,10 @@ public partial class MainWindow : Window
                     RestoreMainWindow();
                     SetStatus($"Drawing error: {ex.Message}", isWarning: true);
                 });
+            }
+            finally
+            {
+                sourceSnapshot?.Dispose();
             }
         });
     }

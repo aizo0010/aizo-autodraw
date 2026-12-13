@@ -194,6 +194,7 @@ public class AutoColorOptions
     public int ScanlineStep { get; set; } = 2;
     public bool EnableDithering { get; set; } = false;
     public bool DrawDarkestLast { get; set; } = true;
+    public bool UsePerceptualLab { get; set; } = true;
     public int ColorSwitchDelayMs { get; set; } = 250;
     public bool PauseBetweenLayers { get; set; } = false;
     public List<PaletteSwatch> Swatches { get; set; } = new();
@@ -217,11 +218,69 @@ public class AutoColorResult : IDisposable
 
 public static class ColorEngine
 {
+    private static readonly double[] SrgbToLinearLut = BuildSrgbToLinearLut();
+
+    private static double[] BuildSrgbToLinearLut()
+    {
+        var lut = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            double v = i / 255.0;
+            lut[i] = v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+        return lut;
+    }
+
+    private static double SrgbChannelToLinear(double c)
+    {
+        double v = Math.Clamp(c, 0.0, 255.0) / 255.0;
+        return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+    }
+
+    private static double LabF(double t)
+    {
+        return t > 0.008856451679035631 ? Math.Cbrt(t) : (7.787037037037037 * t) + (16.0 / 116.0);
+    }
+
+    private static (double L, double A, double B) LinearRgbToLab(double rl, double gl, double bl)
+    {
+        double x = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047;
+        double y = 0.2126729 * rl + 0.7151522 * gl + 0.0721750 * bl;
+        double z = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / 1.08883;
+
+        double fx = LabF(x);
+        double fy = LabF(y);
+        double fz = LabF(z);
+
+        return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+    }
+
+    public static (double L, double A, double B) RgbToLab(byte r, byte g, byte b)
+    {
+        return LinearRgbToLab(SrgbToLinearLut[r], SrgbToLinearLut[g], SrgbToLinearLut[b]);
+    }
+
+    private static (double L, double A, double B) RgbToLab(double r, double g, double b)
+    {
+        return LinearRgbToLab(SrgbChannelToLinear(r), SrgbChannelToLinear(g), SrgbChannelToLinear(b));
+    }
+
+    public static double LabDistanceSq((double L, double A, double B) c1, (double L, double A, double B) c2)
+    {
+        double dL = c1.L - c2.L;
+        double dA = c1.A - c2.A;
+        double dB = c1.B - c2.B;
+        return dL * dL + dA * dA + dB * dB;
+    }
+
     private readonly struct PaletteEntry
     {
         public readonly byte R;
         public readonly byte G;
         public readonly byte B;
+        public readonly double L;
+        public readonly double A;
+        public readonly double LabB;
         public readonly Vector2? SwatchPos;
 
         public PaletteEntry(byte r, byte g, byte b, Vector2? swatchPos)
@@ -229,6 +288,7 @@ public static class ColorEngine
             R = r;
             G = g;
             B = b;
+            (L, A, LabB) = RgbToLab(r, g, b);
             SwatchPos = swatchPos;
         }
     }
@@ -633,7 +693,7 @@ public static class ColorEngine
         else
         {
             int k = Math.Clamp(options.QuantizationColors, 2, 64);
-            palette = QuantizeKMeans(srcR, srcG, srcB, isForeground, fgCount, k);
+            palette = QuantizeKMeans(srcR, srcG, srcB, isForeground, fgCount, k, options.UsePerceptualLab);
         }
 
         if (palette.Count == 0)
@@ -667,7 +727,7 @@ public static class ColorEngine
                 float oldG = Math.Clamp(bufG[idx], 0f, 255f);
                 float oldB = Math.Clamp(bufB[idx], 0f, 255f);
 
-                int bestIdx = FindNearestPaletteIndex(oldR, oldG, oldB, palette);
+                int bestIdx = FindNearestPaletteIndex(oldR, oldG, oldB, palette, options.UsePerceptualLab);
                 var chosen = palette[bestIdx];
                 labelMap[idx] = bestIdx;
 
@@ -686,12 +746,12 @@ public static class ColorEngine
             for (int i = 0; i < totalPixels; i++)
             {
                 if (!isForeground[i]) continue;
-                labelMap[i] = FindNearestPaletteIndex(srcR[i], srcG[i], srcB[i], palette);
+                labelMap[i] = FindNearestPaletteIndex(srcR[i], srcG[i], srcB[i], palette, options.UsePerceptualLab);
             }
 
             if (options.MergeSimilarColors && options.Mode == AutoColorMode.QuantizeHex && pCount > 1)
             {
-                MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold);
+                MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold, options.UsePerceptualLab);
             }
 
             if (options.SmoothColors && pCount > 1)
@@ -702,7 +762,7 @@ public static class ColorEngine
 
         if (options.EnableDithering && options.MergeSimilarColors && options.Mode == AutoColorMode.QuantizeHex && pCount > 1)
         {
-            MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold);
+            MergeSimilarLabelClusters(labelMap, palette, options.MergeColorThreshold, options.UsePerceptualLab);
         }
 
         var layerBitmaps = new SKBitmap[pCount];
@@ -783,7 +843,7 @@ public static class ColorEngine
         };
     }
 
-    private static void MergeSimilarLabelClusters(int[] labelMap, List<PaletteEntry> palette, int threshold)
+    private static void MergeSimilarLabelClusters(int[] labelMap, List<PaletteEntry> palette, int threshold, bool usePerceptualLab = true)
     {
         int pCount = palette.Count;
         if (pCount <= 1) return;
@@ -803,23 +863,42 @@ public static class ColorEngine
         int[] remap = new int[pCount];
         for (int i = 0; i < pCount; i++) remap[i] = i;
 
+        int clampedThreshold = Math.Clamp(threshold, 5, 100);
+        double maxLabDistSq = (clampedThreshold * 0.45) * (clampedThreshold * 0.45);
+
         var kept = new List<int>(pCount);
         foreach (int idx in orderDesc)
         {
             if (counts[idx] == 0) continue;
-            var col = new SKColor(palette[idx].R, palette[idx].G, palette[idx].B, 255);
+            var pIdx = palette[idx];
+            var col = new SKColor(pIdx.R, pIdx.G, pIdx.B, 255);
+            var colLab = (pIdx.L, pIdx.A, pIdx.LabB);
 
             int bestTarget = -1;
             double bestDistSq = double.MaxValue;
             foreach (int k in kept)
             {
-                var targetCol = new SKColor(palette[k].R, palette[k].G, palette[k].B, 255);
-                if (!AreColorsSimilar(col, targetCol, threshold)) continue;
-                double dSq = ColorDistanceSq(col.Red, col.Green, col.Blue, targetCol.Red, targetCol.Green, targetCol.Blue);
-                if (dSq < bestDistSq)
+                var pK = palette[k];
+                if (usePerceptualLab)
                 {
-                    bestDistSq = dSq;
-                    bestTarget = k;
+                    double dSq = LabDistanceSq(colLab, (pK.L, pK.A, pK.LabB));
+                    if (dSq > maxLabDistSq) continue;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestTarget = k;
+                    }
+                }
+                else
+                {
+                    var targetCol = new SKColor(pK.R, pK.G, pK.B, 255);
+                    if (!AreColorsSimilar(col, targetCol, threshold)) continue;
+                    double dSq = ColorDistanceSq(col.Red, col.Green, col.Blue, targetCol.Red, targetCol.Green, targetCol.Blue);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestTarget = k;
+                    }
                 }
             }
 
@@ -922,10 +1001,62 @@ public static class ColorEngine
         bufB[idx] += errB * weight;
     }
 
-    private static int FindNearestPaletteIndex(double r, double g, double b, List<PaletteEntry> palette)
+    private static int FindNearestPaletteIndex(byte r, byte g, byte b, List<PaletteEntry> palette, bool usePerceptualLab = true)
     {
         int bestIdx = 0;
         double bestDist = double.MaxValue;
+        if (usePerceptualLab)
+        {
+            var lab = RgbToLab(r, g, b);
+            for (int i = 0; i < palette.Count; i++)
+            {
+                var p = palette[i];
+                double dist = LabDistanceSq(lab, (p.L, p.A, p.LabB));
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestIdx = i;
+                    if (dist == 0) break;
+                }
+            }
+            return bestIdx;
+        }
+
+        for (int i = 0; i < palette.Count; i++)
+        {
+            var p = palette[i];
+            double dist = ColorDistanceSq(r, g, b, p.R, p.G, p.B);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestIdx = i;
+                if (dist == 0) break;
+            }
+        }
+        return bestIdx;
+    }
+
+    private static int FindNearestPaletteIndex(double r, double g, double b, List<PaletteEntry> palette, bool usePerceptualLab = true)
+    {
+        int bestIdx = 0;
+        double bestDist = double.MaxValue;
+        if (usePerceptualLab)
+        {
+            var lab = RgbToLab(r, g, b);
+            for (int i = 0; i < palette.Count; i++)
+            {
+                var p = palette[i];
+                double dist = LabDistanceSq(lab, (p.L, p.A, p.LabB));
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    bestIdx = i;
+                    if (dist == 0) break;
+                }
+            }
+            return bestIdx;
+        }
+
         for (int i = 0; i < palette.Count; i++)
         {
             var p = palette[i];
@@ -942,7 +1073,7 @@ public static class ColorEngine
 
     private static List<PaletteEntry> QuantizeKMeans(
         byte[] srcR, byte[] srcG, byte[] srcB,
-        bool[] isForeground, int fgCount, int targetK)
+        bool[] isForeground, int fgCount, int targetK, bool usePerceptualLab = true)
     {
         int stride = Math.Max(1, fgCount / 12000);
         var samplesR = new List<byte>(Math.Min(fgCount, 12000));
@@ -982,6 +1113,120 @@ public static class ColorEngine
 
         int k = Math.Min(targetK, uniqueColors.Count);
         var rng = new Random(42);
+
+        if (usePerceptualLab)
+        {
+            var samplesLab = new (double L, double A, double B)[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+                samplesLab[i] = RgbToLab(samplesR[i], samplesG[i], samplesB[i]);
+
+            var centroids = new (double L, double A, double B)[k];
+            int firstLabIdx = rng.Next(sampleCount);
+            centroids[0] = samplesLab[firstLabIdx];
+
+            double[] minLabDistSq = new double[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+                minLabDistSq[i] = LabDistanceSq(samplesLab[i], centroids[0]);
+
+            for (int c = 1; c < k; c++)
+            {
+                double totalDist = 0;
+                for (int i = 0; i < sampleCount; i++) totalDist += minLabDistSq[i];
+
+                int chosenIdx = rng.Next(sampleCount);
+                if (totalDist > 0)
+                {
+                    double threshold = rng.NextDouble() * totalDist;
+                    double cumulative = 0;
+                    for (int i = 0; i < sampleCount; i++)
+                    {
+                        cumulative += minLabDistSq[i];
+                        if (cumulative >= threshold)
+                        {
+                            chosenIdx = i;
+                            break;
+                        }
+                    }
+                }
+
+                centroids[c] = samplesLab[chosenIdx];
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    double d = LabDistanceSq(samplesLab[i], centroids[c]);
+                    if (d < minLabDistSq[i]) minLabDistSq[i] = d;
+                }
+            }
+
+            double[] sumL = new double[k];
+            double[] sumA = new double[k];
+            double[] sumLabB = new double[k];
+            double[] labSumR = new double[k];
+            double[] labSumG = new double[k];
+            double[] labSumB = new double[k];
+            int[] labCounts = new int[k];
+
+            for (int iter = 0; iter < 20; iter++)
+            {
+                Array.Clear(sumL, 0, k);
+                Array.Clear(sumA, 0, k);
+                Array.Clear(sumLabB, 0, k);
+                Array.Clear(labSumR, 0, k);
+                Array.Clear(labSumG, 0, k);
+                Array.Clear(labSumB, 0, k);
+                Array.Clear(labCounts, 0, k);
+
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    var sample = samplesLab[i];
+                    int bestC = 0;
+                    double bestD = double.MaxValue;
+                    for (int c = 0; c < k; c++)
+                    {
+                        double d = LabDistanceSq(sample, centroids[c]);
+                        if (d < bestD)
+                        {
+                            bestD = d;
+                            bestC = c;
+                        }
+                    }
+                    sumL[bestC] += sample.L;
+                    sumA[bestC] += sample.A;
+                    sumLabB[bestC] += sample.B;
+                    labSumR[bestC] += samplesR[i];
+                    labSumG[bestC] += samplesG[i];
+                    labSumB[bestC] += samplesB[i];
+                    labCounts[bestC]++;
+                }
+
+                double maxShiftSq = 0;
+                for (int c = 0; c < k; c++)
+                {
+                    if (labCounts[c] == 0) continue;
+                    var next = (sumL[c] / labCounts[c], sumA[c] / labCounts[c], sumLabB[c] / labCounts[c]);
+                    double shift = LabDistanceSq(next, centroids[c]);
+                    if (shift > maxShiftSq) maxShiftSq = shift;
+                    centroids[c] = next;
+                }
+
+                if (maxShiftSq < 0.05) break;
+            }
+
+            var labResult = new List<PaletteEntry>(k);
+            var labSeenHex = new HashSet<int>();
+            for (int c = 0; c < k; c++)
+            {
+                if (labCounts[c] == 0) continue;
+                byte r = (byte)Math.Clamp(Math.Round(labSumR[c] / labCounts[c]), 0, 255);
+                byte g = (byte)Math.Clamp(Math.Round(labSumG[c] / labCounts[c]), 0, 255);
+                byte b = (byte)Math.Clamp(Math.Round(labSumB[c] / labCounts[c]), 0, 255);
+                int key = (r << 16) | (g << 8) | b;
+                if (labSeenHex.Add(key))
+                    labResult.Add(new PaletteEntry(r, g, b, null));
+            }
+
+            return labResult;
+        }
+
         double[] centR = new double[k];
         double[] centG = new double[k];
         double[] centB = new double[k];

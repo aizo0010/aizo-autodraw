@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.2" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.3" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -285,6 +285,27 @@
                       <Slider Name="AutoColorHumanizeSlider" Minimum="10" Maximum="100" Value="50"
                               TickFrequency="1" IsSnapToTickEnabled="True"
                               ToolTip.Tip="Humanize Strength (10%-100%): Lower = subtle curves &amp; tight accuracy; higher = looser organic hand movement."/>
+                      <Grid ColumnDefinitions="*,6,*" Margin="0,2,0,0">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                          <TextBlock Classes="Muted" Text="Style"/>
+                          <ComboBox Name="AutoColorHumanizeStyleCombo" SelectedIndex="2" FontSize="11"
+                                    Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                    ToolTip.Tip="Humanize Artist Style: Artist Lineart (clean CSI ink), Shaded Sketch (lineart + tonal cross-hatching), or Speedpaint Color (diagonal marker fills + crisp CSI lineart).">
+                            <ComboBoxItem Content="Artist Lineart"/>
+                            <ComboBoxItem Content="Shaded Sketch"/>
+                            <ComboBoxItem Content="Speedpaint Color"/>
+                          </ComboBox>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="2">
+                          <TextBlock Classes="Muted" Text="Canvas Mode"/>
+                          <ComboBox Name="AutoColorHumanizeCanvasCombo" SelectedIndex="0" FontSize="11"
+                                    Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                    ToolTip.Tip="Canvas Mode for Speedpaint Color: Single Layer paints diagonal color fills first then crisp dark CSI lineart on top; Multi-Layer draws CSI lineart first so you can paint fills below.">
+                            <ComboBoxItem Content="Single Layer"/>
+                            <ComboBoxItem Content="Multi-Layer"/>
+                          </ComboBox>
+                        </StackPanel>
+                      </Grid>
                     </StackPanel>
                   </StackPanel>
                 </Border>
@@ -579,7 +600,7 @@
                       </Border>
                       <TextBlock Name="GeneralModeHintText" Classes="Muted"
                                  TextWrapping="Wrap" Text="Fast deterministic strokes"/>
-                      <StackPanel Name="GeneralHumanizePanel" Spacing="3" IsVisible="False" Margin="0,2,0,0">
+                      <StackPanel Name="GeneralHumanizePanel" Spacing="4" IsVisible="False" Margin="0,2,0,0">
                         <Grid ColumnDefinitions="*,Auto">
                           <TextBlock Grid.Column="0" Classes="Muted" Text="Humanize Strength" VerticalAlignment="Center"/>
                           <Border Grid.Column="1" Background="#18181D" BorderBrush="#2B2B33"
@@ -591,6 +612,57 @@
                         <Slider Name="GeneralHumanizeSlider" Minimum="10" Maximum="100" Value="50"
                                 TickFrequency="1" IsSnapToTickEnabled="True"
                                 ToolTip.Tip="Humanize Strength (10%-100%): Lower = subtle curves &amp; tight accuracy; higher = looser organic hand movement."/>
+                        <Grid ColumnDefinitions="*,6,*">
+                          <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Style"/>
+                            <ComboBox Name="GeneralHumanizeStyleCombo" SelectedIndex="2" FontSize="11"
+                                      Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                      ToolTip.Tip="Humanize Artist Style: Artist Lineart (clean CSI ink), Shaded Sketch (lineart + tonal cross-hatching), or Speedpaint Color (diagonal marker fills + crisp CSI lineart).">
+                              <ComboBoxItem Content="Artist Lineart"/>
+                              <ComboBoxItem Content="Shaded Sketch"/>
+                              <ComboBoxItem Content="Speedpaint Color"/>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Line Extractor"/>
+                            <ComboBox Name="HumanizeLineExtractorCombo" SelectedIndex="0" FontSize="11"
+                                      Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                      ToolTip.Tip="Lineart extraction engine: Centerline collapses thick lines to single ink strokes; XDoG extracts expressive tonal ink; Auto-Canny traces crisp edges.">
+                              <ComboBoxItem Content="Centerline"/>
+                              <ComboBoxItem Content="XDoG"/>
+                              <ComboBoxItem Content="Auto-Canny"/>
+                            </ComboBox>
+                          </StackPanel>
+                        </Grid>
+                        <Grid ColumnDefinitions="*,6,Auto,6,Auto">
+                          <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Canvas Mode"/>
+                            <ComboBox Name="GeneralHumanizeCanvasCombo" SelectedIndex="0" FontSize="11"
+                                      Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
+                                      ToolTip.Tip="Canvas Mode for Speedpaint Color: Single Layer paints diagonal color fills first then crisp dark CSI lineart on top; Multi-Layer draws CSI lineart first so you can color on a layer below.">
+                              <ComboBoxItem Content="Single Layer"/>
+                              <ComboBoxItem Content="Multi-Layer"/>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2" Width="68" Spacing="2">
+                            <TextBlock Classes="Muted" Text="Undo %"/>
+                            <TextBox Name="HumanizeUndoRealismInput" Text="0" MinHeight="26" Padding="4,3"
+                                     FontSize="11.5" HorizontalContentAlignment="Center"
+                                     ToolTip.Tip="Undo Realism % (0-10, default 0): Chance on early Tier 1 macro strokes to draw slightly off, pause, press Ctrl+Z, and redraw cleanly like a real artist."/>
+                          </StackPanel>
+                          <StackPanel Name="HumanizeHatchDensityPanel" Grid.Column="4" Width="68" Spacing="2" IsVisible="False">
+                            <TextBlock Classes="Muted" Text="Hatch (1-5)"/>
+                            <TextBox Name="HumanizeHatchDensityInput" Text="3" MinHeight="26" Padding="4,3"
+                                     FontSize="11.5" HorizontalContentAlignment="Center"
+                                     ToolTip.Tip="Cross-Hatch Density (1-5, default 3): Controls spacing of tonal pencil shading passes in Shaded Sketch mode. Higher = denser, darker shading."/>
+                          </StackPanel>
+                        </Grid>
+                        <CheckBox Name="HumanizeMarkerFillCheck" IsChecked="True" FontSize="11.5"
+                                  Content="Diagonal Marker Fill"
+                                  ToolTip.Tip="Fill interior color regions with angled sweeping diagonal marker zig-zags (35-55 deg) instead of robotic horizontal scanlines."/>
+                        <CheckBox Name="HumanizeGesturePassCheck" IsChecked="False" FontSize="11.5"
+                                  Content="Loose Gesture Opener"
+                                  ToolTip.Tip="Open with 4-10 fast, loose macro flow arcs before blocking in structural Tier 1 outlines (like a real speedpaint warm-up)."/>
                         <CheckBox Name="HumanizeContourFirstCheck" IsChecked="True" FontSize="11.5"
                                   Content="Sketch outlines first (AutoDoodle)"
                                   ToolTip.Tip="Trace outer structural contours first before filling interior shading — gives each color a natural artist-sketch feel."/>

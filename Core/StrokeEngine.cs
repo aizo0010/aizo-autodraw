@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
+using AizoAutoDraw.Core.Humanize;
 using SharpHook;
 using SharpHook.Native;
 using SkiaSharp;
@@ -28,6 +30,13 @@ public class DrawSettings
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
     public DrawMode Mode { get; set; } = DrawMode.Bot;
     public double HumanizeStrength { get; set; } = 0.5;
+    public HumanizeStyle HumanizeStyle { get; set; } = HumanizeStyle.SpeedpaintColor;
+    public HumanizeLineExtractor HumanizeLineExtractor { get; set; } = HumanizeLineExtractor.CenterlineSkeleton;
+    public HumanizeCanvasType HumanizeCanvasType { get; set; } = HumanizeCanvasType.SingleLayer;
+    public bool HumanizeMarkerFill { get; set; } = true;
+    public int HumanizeHatchDensity { get; set; } = 3;
+    public int HumanizeUndoRealismPct { get; set; } = 0;
+    public bool HumanizeGesturePass { get; set; } = false;
     public bool HumanizeContourFirst { get; set; } = true;
     public int HumanizeMinContourLength { get; set; } = 4;
     public bool HumanizeCannySketch { get; set; } = false;
@@ -1019,6 +1028,457 @@ public static class StrokeEngine
         return bmp;
     }
 
+    public static SKBitmap RenderHumanPlanPreview(int width, int height, IReadOnlyList<HumanStroke> strokes)
+    {
+        var bmp = new SKBitmap(Math.Max(1, width), Math.Max(1, height), SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(new SKColor(0x0E, 0x0E, 0x12, 0xFF));
+
+        if (strokes is null || strokes.Count == 0)
+            return bmp;
+
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round,
+            StrokeJoin = SKStrokeJoin.Round
+        };
+
+        for (int s = 0; s < strokes.Count; s++)
+        {
+            var hs = strokes[s];
+            if (hs?.Points is null || hs.Points.Count == 0) continue;
+
+            (paint.Color, paint.StrokeWidth) = hs.Tier switch
+            {
+                StrokeTier.Gesture => (new SKColor(0x64, 0x74, 0x8B, 0x8C), 1.0f),
+                StrokeTier.MacroStructure => (new SKColor(0x22, 0xD3, 0xEE, 0xFF), 1.8f),
+                StrokeTier.SecondaryRegion => (new SKColor(0x60, 0xA5, 0xFA, 0xF0), 1.3f),
+                StrokeTier.MicroDetail => (new SKColor(0xFB, 0xBF, 0x24, 0xF5), 1.1f),
+                StrokeTier.MarkerFill => (new SKColor(0x10, 0xB9, 0x81, 0xB8), 1.6f),
+                StrokeTier.CrossHatch => (new SKColor(0xA8, 0x55, 0xF7, 0xBE), 1.0f),
+                _ => (new SKColor(0xE4, 0xE4, 0xE7, 0xFF), 1.2f)
+            };
+
+            var pts = hs.Points;
+            if (pts.Count == 1)
+            {
+                canvas.DrawPoint(pts[0].X, pts[0].Y, paint);
+            }
+            else
+            {
+                using var path = new SKPath();
+                path.MoveTo(pts[0].X, pts[0].Y);
+                for (int i = 1; i < pts.Count; i++)
+                    path.LineTo(pts[i].X, pts[i].Y);
+                canvas.DrawPath(path, paint);
+            }
+        }
+
+        return bmp;
+    }
+
+    private static List<List<Vector2>> ExtractHumanizeRawChains(
+        SKBitmap sourceBitmap,
+        DrawSettings settings,
+        int minContourLen)
+    {
+        List<List<Vector2>> chains = settings.HumanizeLineExtractor switch
+        {
+            HumanizeLineExtractor.XDoG => LineartExtractor.ExtractXDoGLines(sourceBitmap, minContourLength: minContourLen),
+            HumanizeLineExtractor.AutoCanny => ExtractAutoCannyContours(sourceBitmap, sigma: 0.33, minContourLength: minContourLen),
+            _ => settings.HumanizeCannySketch
+                ? ExtractAutoCannyContours(sourceBitmap, sigma: 0.33, minContourLength: minContourLen)
+                : LineartExtractor.ExtractCenterlineSkeleton(sourceBitmap, darknessThreshold: 140, alphaThreshold: 128, minContourLength: minContourLen)
+        };
+
+        // Graceful fallback if CenterlineSkeleton found no dark ink on a light/pastel image
+        if (chains.Count == 0 && settings.HumanizeLineExtractor == HumanizeLineExtractor.CenterlineSkeleton)
+        {
+            chains = LineartExtractor.ExtractXDoGLines(sourceBitmap, minContourLength: minContourLen);
+            if (chains.Count == 0)
+                chains = ExtractAutoCannyContours(sourceBitmap, sigma: 0.33, minContourLength: minContourLen);
+        }
+
+        return chains;
+    }
+
+    private static int FindDarkestActiveLayerIndex(IReadOnlyList<ColorLayer> layers)
+    {
+        int bestIdx = -1;
+        double bestLum = double.MaxValue;
+        int bestPixels = -1;
+
+        for (int i = 0; i < layers.Count; i++)
+        {
+            var layer = layers[i];
+            if (layer is null || !layer.IsEnabled || layer.PixelCount <= 0) continue;
+            double lum = 0.299 * layer.Color.Red + 0.587 * layer.Color.Green + 0.114 * layer.Color.Blue;
+            if (lum < bestLum - 1e-6 || (Math.Abs(lum - bestLum) <= 1e-6 && layer.PixelCount > bestPixels))
+            {
+                bestLum = lum;
+                bestPixels = layer.PixelCount;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    private static bool HasSignificantThickInterior(byte[,] mask, int minPixels = 40)
+    {
+        int w = mask.GetLength(0);
+        int h = mask.GetLength(1);
+        if (w < 5 || h < 5) return false;
+
+        int count = 0;
+        for (int y = 2; y < h - 2; y++)
+        for (int x = 2; x < w - 2; x++)
+        {
+            if (mask[x, y] != 0 &&
+                mask[x - 1, y] != 0 && mask[x + 1, y] != 0 &&
+                mask[x, y - 1] != 0 && mask[x, y + 1] != 0 &&
+                mask[x - 2, y] != 0 && mask[x + 2, y] != 0 &&
+                mask[x, y - 2] != 0 && mask[x, y + 2] != 0)
+            {
+                count++;
+                if (count >= minPixels)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static List<HumanStroke> BuildHumanizedMonoPlan(
+        SKBitmap sourceBitmap,
+        DrawSettings settings,
+        Random? rng = null)
+    {
+        if (sourceBitmap is null || sourceBitmap.Width <= 0 || sourceBitmap.Height <= 0)
+            return new List<HumanStroke>();
+
+        settings ??= new DrawSettings();
+        var rand = rng ?? Random.Shared;
+        double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+        double jitterScale = Math.Clamp(settings.HumanizeJitterScale, 0.0, 2.0);
+        int minContourLen = Math.Clamp(settings.HumanizeMinContourLength, 1, 50);
+
+        var rawChains = ExtractHumanizeRawChains(sourceBitmap, settings, minContourLen);
+        var fitted = CsiCurveFitter.FitCsiStrokes(
+            rawChains,
+            humanizeStrength: strength,
+            jitterScale: jitterScale,
+            maxStrokeLengthPx: 450,
+            rng: rand);
+
+        var plan = ArtistChoreographer.ChoreographStrokes(
+            fitted,
+            sourceBitmap.Width,
+            sourceBitmap.Height,
+            humanizeStrength: strength,
+            includeGesturePass: settings.HumanizeGesturePass,
+            rng: rand);
+
+        int maxClusterId = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
+
+        if (settings.HumanizeStyle == HumanizeStyle.ShadedSketch)
+        {
+            var hatches = ArtisticFillEngine.GenerateCrossHatchStrokes(
+                sourceBitmap,
+                hatchDensity: Math.Clamp(settings.HumanizeHatchDensity, 1, 5),
+                humanizeStrength: strength,
+                minStrokePoints: Math.Max(3, minContourLen),
+                rng: rand);
+
+            for (int i = 0; i < hatches.Count; i++)
+                hatches[i].RegionClusterId += maxClusterId + 1;
+
+            plan.AddRange(hatches);
+        }
+        else if (settings.HumanizeStyle == HumanizeStyle.SpeedpaintColor && settings.HumanizeMarkerFill)
+        {
+            byte[,] darkMask = ScanMask(sourceBitmap, isColorMask: false);
+            if (HasSignificantThickInterior(darkMask, minPixels: 40))
+            {
+                var fills = ArtisticFillEngine.GenerateMarkerFillStrokes(
+                    darkMask,
+                    scanlineStep: Math.Clamp(settings.ScanlineStep + 1, 2, 8),
+                    humanizeStrength: strength,
+                    minStrokePoints: Math.Max(3, minContourLen),
+                    rng: rand);
+
+                for (int i = 0; i < fills.Count; i++)
+                    fills[i].RegionClusterId += maxClusterId + 1;
+
+                plan.AddRange(fills);
+            }
+        }
+
+        // Fallback safety: if bitmap had ink too small for minContourLen, preserve basic DFS strokes
+        if (plan.Count == 0)
+        {
+            byte[,] mask = ScanMask(sourceBitmap, isColorMask: false);
+            var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
+            var fbFitted = CsiCurveFitter.FitCsiStrokes(fallback, strength, jitterScale, maxStrokeLengthPx: 450, rng: rand);
+            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, sourceBitmap.Width, sourceBitmap.Height, strength, includeGesturePass: false, rng: rand);
+        }
+
+        return plan;
+    }
+
+    public static (List<HumanStroke> Lineart, Dictionary<int, List<HumanStroke>> LayerFills) BuildHumanizedColorSpeedpaintPlan(
+        SKBitmap sourceBitmap,
+        IReadOnlyList<ColorLayer> layers,
+        DrawSettings settings,
+        Random? rng = null)
+    {
+        var emptyLineart = new List<HumanStroke>();
+        var layerFills = new Dictionary<int, List<HumanStroke>>();
+        if (layers is null || layers.Count == 0)
+            return (emptyLineart, layerFills);
+
+        settings ??= new DrawSettings();
+        var rand = rng ?? Random.Shared;
+        double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+        double jitterScale = Math.Clamp(settings.HumanizeJitterScale, 0.0, 2.0);
+        int minContourLen = Math.Clamp(settings.HumanizeMinContourLength, 1, 50);
+
+        int firstValidIdx = -1;
+        for (int i = 0; i < layers.Count; i++)
+        {
+            if (layers[i]?.MaskBitmap is not null && layers[i].IsEnabled && layers[i].PixelCount > 0)
+            {
+                firstValidIdx = i;
+                break;
+            }
+        }
+
+        if (firstValidIdx < 0)
+            return (emptyLineart, layerFills);
+
+        int canvasW = sourceBitmap?.Width ?? layers[firstValidIdx].MaskBitmap.Width;
+        int canvasH = sourceBitmap?.Height ?? layers[firstValidIdx].MaskBitmap.Height;
+        int inkLayerIdx = FindDarkestActiveLayerIndex(layers);
+
+        // 1. Extract global clean CSI lineart from sourceBitmap (or darkest outline layer fallback)
+        List<List<Vector2>> rawLineChains = sourceBitmap is not null
+            ? ExtractHumanizeRawChains(sourceBitmap, settings, minContourLen)
+            : new List<List<Vector2>>();
+
+        if (rawLineChains.Count == 0 && inkLayerIdx >= 0 && layers[inkLayerIdx].MaskBitmap is not null)
+        {
+            byte[,] inkMask = ScanMask(layers[inkLayerIdx].MaskBitmap, isColorMask: true);
+            rawLineChains = LineartExtractor.ExtractCenterlineSkeleton(inkMask, minContourLength: Math.Min(minContourLen, 3));
+        }
+
+        var fittedLineart = CsiCurveFitter.FitCsiStrokes(
+            rawLineChains,
+            humanizeStrength: strength,
+            jitterScale: jitterScale,
+            maxStrokeLengthPx: 450,
+            rng: rand);
+
+        var lineart = ArtistChoreographer.ChoreographStrokes(
+            fittedLineart,
+            canvasW,
+            canvasH,
+            humanizeStrength: strength,
+            includeGesturePass: settings.HumanizeGesturePass,
+            rng: rand);
+
+        int? inkTarget = inkLayerIdx >= 0 ? inkLayerIdx : null;
+        for (int i = 0; i < lineart.Count; i++)
+            lineart[i].TargetLayerIndex = inkTarget;
+
+        // 2. Build per-layer fill strokes (diagonal marker sweeps or choreographed CSI contours)
+        int fillStep = Math.Clamp(settings.ScanlineStep + 1, 2, 8);
+        int minFillPts = Math.Max(3, minContourLen);
+
+        for (int idx = 0; idx < layers.Count; idx++)
+        {
+            var layer = layers[idx];
+            if (layer is null || !layer.IsEnabled || layer.PixelCount <= 0 || layer.MaskBitmap is null)
+                continue;
+
+            byte[,] mask = ScanMask(layer.MaskBitmap, isColorMask: true);
+
+            // If this darkest layer is purely thin lineart (no thick solid fill areas) and global CSI
+            // lineart was already extracted for it, avoid redundant diagonal fill strokes over the thin ink.
+            if (idx == inkLayerIdx && lineart.Count > 0 && settings.HumanizeMarkerFill && !HasSignificantThickInterior(mask, minPixels: 36))
+                continue;
+
+            List<HumanStroke> fills;
+
+            if (settings.HumanizeMarkerFill)
+            {
+                fills = ArtisticFillEngine.GenerateMarkerFillStrokes(
+                    mask,
+                    scanlineStep: fillStep,
+                    humanizeStrength: strength,
+                    minStrokePoints: minFillPts,
+                    rng: rand);
+
+                // Fallback for very thin/fine layers so no active color layer is silently dropped
+                if (fills.Count == 0)
+                {
+                    var thinChains = LineartExtractor.ExtractCenterlineSkeleton(mask, minContourLength: Math.Min(minFillPts, 2));
+                    if (thinChains.Count == 0)
+                    {
+                        thinChains = GenerateDfsStrokes(
+                            mask,
+                            minChunkPixels: Math.Max(1, settings.MinChunkPixels),
+                            edgeOnly: false,
+                            smartStitch: settings.SmartStitchStrokes,
+                            maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
+                    }
+
+                    fills = CsiCurveFitter.FitCsiStrokes(
+                        thinChains,
+                        humanizeStrength: strength,
+                        jitterScale: jitterScale,
+                        maxStrokeLengthPx: 450,
+                        rng: rand,
+                        defaultTier: StrokeTier.MarkerFill);
+                }
+            }
+            else
+            {
+                var rawContours = GenerateDfsStrokes(
+                    mask,
+                    minChunkPixels: Math.Max(1, settings.MinChunkPixels),
+                    edgeOnly: false,
+                    smartStitch: settings.SmartStitchStrokes,
+                    maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
+                var csi = CsiCurveFitter.FitCsiStrokes(rawContours, strength, jitterScale, maxStrokeLengthPx: 450, rng: rand);
+                fills = ArtistChoreographer.ChoreographStrokes(csi, canvasW, canvasH, strength, includeGesturePass: false, rng: rand);
+            }
+
+            for (int f = 0; f < fills.Count; f++)
+                fills[f].TargetLayerIndex = idx;
+
+            if (fills.Count > 0)
+                layerFills[idx] = fills;
+        }
+
+        return (lineart, layerFills);
+    }
+
+    public static List<HumanStroke> OrderSpeedpaintPlanStrokes(
+        IReadOnlyList<HumanStroke> lineart,
+        IReadOnlyDictionary<int, List<HumanStroke>> layerFills,
+        IReadOnlyList<ColorLayer> layers,
+        HumanizeCanvasType canvasType)
+    {
+        var ordered = new List<HumanStroke>();
+        var orderedLayerIndices = layerFills.Keys
+            .Where(idx => idx >= 0 && idx < layers.Count && layers[idx].IsEnabled && layers[idx].PixelCount > 0)
+            .OrderByDescending(idx =>
+            {
+                var c = layers[idx].Color;
+                return 0.299 * c.Red + 0.587 * c.Green + 0.114 * c.Blue;
+            })
+            .ThenByDescending(idx => layers[idx].PixelCount)
+            .ToList();
+
+        if (canvasType == HumanizeCanvasType.MultiLayer)
+        {
+            if (lineart is not null && lineart.Count > 0)
+                ordered.AddRange(lineart);
+
+            foreach (int idx in orderedLayerIndices)
+                ordered.AddRange(layerFills[idx]);
+        }
+        else
+        {
+            foreach (int idx in orderedLayerIndices)
+                ordered.AddRange(layerFills[idx]);
+
+            if (lineart is not null && lineart.Count > 0)
+                ordered.AddRange(lineart);
+        }
+
+        return ordered;
+    }
+
+    public static List<HumanStroke> EnforceFreeDrawMaxHumanStrokeLength(
+        IReadOnlyList<HumanStroke> strokes,
+        int maxPointsPerStroke = 250)
+    {
+        if (strokes is null || strokes.Count == 0)
+            return new List<HumanStroke>();
+
+        int maxPts = Math.Max(2, maxPointsPerStroke);
+        int minTail = Math.Min(30, maxPts / 3);
+        var result = new List<HumanStroke>(strokes.Count);
+
+        for (int s = 0; s < strokes.Count; s++)
+        {
+            var hs = strokes[s];
+            if (hs?.Points is null || hs.Points.Count == 0) continue;
+
+            var pts = hs.Points;
+            if (pts.Count <= maxPts)
+            {
+                result.Add(new HumanStroke
+                {
+                    Points = new List<Vector2>(pts),
+                    Tier = hs.Tier,
+                    RegionClusterId = hs.RegionClusterId,
+                    ArcLength = hs.ArcLength > 0f ? hs.ArcLength : HumanStrokeGeometry.ComputeArcLength(pts),
+                    ImportanceScore = hs.ImportanceScore,
+                    AllowOvershoot = hs.AllowOvershoot,
+                    SpeedMultiplier = hs.SpeedMultiplier,
+                    TargetLayerIndex = hs.TargetLayerIndex
+                });
+                continue;
+            }
+
+            int start = 0;
+            while (start < pts.Count)
+            {
+                int remaining = pts.Count - start;
+                if (remaining <= maxPts)
+                {
+                    var tail = pts.GetRange(start, remaining);
+                    result.Add(new HumanStroke
+                    {
+                        Points = tail,
+                        Tier = hs.Tier,
+                        RegionClusterId = hs.RegionClusterId,
+                        ArcLength = HumanStrokeGeometry.ComputeArcLength(tail),
+                        ImportanceScore = hs.ImportanceScore,
+                        AllowOvershoot = hs.AllowOvershoot,
+                        SpeedMultiplier = hs.SpeedMultiplier,
+                        TargetLayerIndex = hs.TargetLayerIndex
+                    });
+                    break;
+                }
+
+                int take = maxPts;
+                if (remaining <= (2 * maxPts - 1) && (remaining - (maxPts - 1)) < minTail)
+                    take = (remaining + 1) / 2;
+
+                var seg = pts.GetRange(start, take);
+                result.Add(new HumanStroke
+                {
+                    Points = seg,
+                    Tier = hs.Tier,
+                    RegionClusterId = hs.RegionClusterId,
+                    ArcLength = HumanStrokeGeometry.ComputeArcLength(seg),
+                    ImportanceScore = hs.ImportanceScore,
+                    AllowOvershoot = hs.AllowOvershoot,
+                    SpeedMultiplier = hs.SpeedMultiplier,
+                    TargetLayerIndex = hs.TargetLayerIndex
+                });
+                start += take - 1; // 1-point overlap preserves seamless continuity
+            }
+        }
+
+        return result;
+    }
+
     public static List<List<Vector2>> BuildContourFirstHumanizeStrokes(
         byte[,] mask,
         DrawAlgorithm algo,
@@ -1255,6 +1715,80 @@ public static class StrokeEngine
                     double baseCd = Math.Max(0, settings.ClickDelayMs);
                     double cd = isHumanize ? baseCd * (0.975 + 0.10 * strength) : baseCd;
                     totalMs += cd + amortizedMicroPauseMs;
+                }
+            }
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Max(0.0, totalMs));
+    }
+
+    public static TimeSpan EstimateDrawDuration(
+        IReadOnlyList<HumanStroke> strokes,
+        DrawSettings settings,
+        int layerCount = 1)
+    {
+        if (strokes is null || strokes.Count == 0)
+            return TimeSpan.Zero;
+
+        settings ??= new DrawSettings();
+        var effective = settings.FreeDrawBypass
+            ? EnforceFreeDrawMaxHumanStrokeLength(strokes, maxPointsPerStroke: 250)
+            : strokes;
+
+        if (effective.Count == 0)
+            return TimeSpan.Zero;
+
+        double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+        double delayScale = Math.Clamp(settings.HumanizeDelayScale, 0.5, 2.0);
+        double baseStepMs = Math.Max(1000L, settings.IntervalTicks) / (double)TimeSpan.TicksPerMillisecond;
+        double avgHumanStepFactor = (1.16 + 0.20 * strength) * delayScale;
+        double avgHumanCooldownJitterMs = 0.5 * (45.0 + 75.0 * strength);
+        double undoProb = Math.Clamp(settings.HumanizeUndoRealismPct, 0, 10) / 100.0;
+
+        double totalMs = 240.0;
+        int layers = Math.Max(1, layerCount);
+        if (layers > 1)
+        {
+            double perLayerSwitchMs = Math.Max(50, settings.ColorSwitchDelayMs) + 360.0;
+            totalMs += layers * perLayerSwitchMs;
+        }
+
+        for (int i = 0; i < effective.Count; i++)
+        {
+            var hs = effective[i];
+            int pts = hs.Points.Count;
+            if (pts == 0) continue;
+
+            double speedMul = Math.Clamp(hs.SpeedMultiplier > 0 ? hs.SpeedMultiplier : 1.0, 0.4, 2.5);
+            double strokeStepMs = (baseStepMs / speedMul) * avgHumanStepFactor;
+            double strokeElapsedMs = 125.0 + pts * strokeStepMs;
+            totalMs += strokeElapsedMs;
+
+            if (undoProb > 0.0 && hs.Tier == StrokeTier.MacroStructure && pts >= 6)
+            {
+                double undoExtraMs = strokeElapsedMs + 325.0 + 125.0 + (settings.FreeDrawBypass ? 450.0 : 120.0);
+                totalMs += undoProb * undoExtraMs;
+            }
+
+            if (i + 1 < effective.Count)
+            {
+                var next = effective[i + 1];
+                bool transition = next.Tier != hs.Tier || next.RegionClusterId != hs.RegionClusterId;
+                double humanGapMs = (transition ? 385.0 : 85.0) * delayScale;
+
+                if (settings.FreeDrawBypass)
+                {
+                    int targetPeriodMs = Math.Max(Math.Max(0, settings.ClickDelayMs), 1000);
+                    if ((i + 1) % 10 == 0 && pts < 25)
+                        targetPeriodMs += 150;
+
+                    double bypassFloor = Math.Max(220.0, targetPeriodMs - strokeElapsedMs) + avgHumanCooldownJitterMs;
+                    totalMs += Math.Max(bypassFloor, humanGapMs);
+                }
+                else
+                {
+                    double baseCd = Math.Max(0, settings.ClickDelayMs) * (0.975 + 0.10 * strength);
+                    totalMs += Math.Max(baseCd, humanGapMs);
                 }
             }
         }
@@ -2011,6 +2545,52 @@ public static class StrokeEngine
             double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
             Random? rng = isHumanize ? new Random() : null;
 
+            // v2.3 Artist-Grade Humanize path (Bot mode stays 100% untouched below)
+            if (isHumanize)
+            {
+                List<HumanStroke> humanPlan;
+                if (!isColorMask)
+                {
+                    humanPlan = BuildHumanizedMonoPlan(maskBitmap, settings, rng);
+                }
+                else
+                {
+                    byte[,] layerMask = ScanMask(maskBitmap, isColorMask: true);
+                    int minLen = Math.Clamp(settings.HumanizeMinContourLength, 1, 50);
+                    double jScale = Math.Clamp(settings.HumanizeJitterScale, 0.0, 2.0);
+                    var rawChains = LineartExtractor.ExtractCenterlineSkeleton(layerMask, minContourLength: minLen);
+                    if (rawChains.Count == 0)
+                    {
+                        rawChains = GenerateDfsStrokes(
+                            layerMask,
+                            minChunkPixels: Math.Max(1, settings.MinChunkPixels),
+                            edgeOnly: false,
+                            smartStitch: settings.SmartStitchStrokes,
+                            maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
+                    }
+                    var csi = CsiCurveFitter.FitCsiStrokes(rawChains, strength, jScale, maxStrokeLengthPx: 450, rng: rng);
+                    humanPlan = ArtistChoreographer.ChoreographStrokes(
+                        csi,
+                        maskBitmap.Width,
+                        maskBitmap.Height,
+                        strength,
+                        includeGesturePass: settings.HumanizeGesturePass,
+                        rng: rng);
+                }
+
+                return await DrawHumanStrokesAsync(
+                    humanPlan,
+                    origin,
+                    settings,
+                    layerHeader: layerHeader,
+                    onStatus: onStatus,
+                    manageHotkeys: false,
+                    onProgress: manageHotkeys ? onProgress : null,
+                    onStrokeCompleted: onStrokeCompleted,
+                    canvasWidth: maskBitmap.Width,
+                    canvasHeight: maskBitmap.Height);
+            }
+
             int minPx = isColorMask ? settings.MinChunkPixels : Math.Max(1, settings.MinChunkPixels / 2);
             double jitterScale = Math.Clamp(settings.HumanizeJitterScale, 0.0, 2.0);
             double delayScale = Math.Clamp(settings.HumanizeDelayScale, 0.5, 2.0);
@@ -2349,6 +2929,462 @@ public static class StrokeEngine
         }
     }
 
+    private static List<Vector2> BuildImperfectAttemptStroke(IReadOnlyList<Vector2> cleanPoints, double strength, Random rng)
+    {
+        if (cleanPoints.Count < 2)
+            return new List<Vector2>(cleanPoints);
+
+        Vector2 pivot = cleanPoints[0];
+        float angleRad = (float)((rng.NextDouble() * 2.0 - 1.0) * (4.0 + 4.5 * strength) * (Math.PI / 180.0));
+        if (MathF.Abs(angleRad) < 0.045f)
+            angleRad = angleRad >= 0f ? 0.06f : -0.06f;
+
+        float cos = MathF.Cos(angleRad);
+        float sin = MathF.Sin(angleRad);
+        float shiftX = (float)((rng.Next(2) == 0 ? 1 : -1) * (4.0 + rng.NextDouble() * 4.5));
+        float shiftY = (float)((rng.Next(2) == 0 ? 1 : -1) * (3.0 + rng.NextDouble() * 4.5));
+
+        var offset = new List<Vector2>(cleanPoints.Count);
+        for (int i = 0; i < cleanPoints.Count; i++)
+        {
+            Vector2 rel = cleanPoints[i] - pivot;
+            Vector2 rot = new(rel.X * cos - rel.Y * sin, rel.X * sin + rel.Y * cos);
+            offset.Add(pivot + rot + new Vector2(shiftX, shiftY));
+        }
+
+        return offset;
+    }
+
+    private static async Task<double> ExecuteHumanStrokePointsAsync(
+        IReadOnlyList<Vector2> stroke,
+        Vector2 origin,
+        DrawSettings settings,
+        long tierBaseStepTicks,
+        double strength,
+        double delayScale,
+        bool allowOvershoot,
+        Random rng,
+        string prefix,
+        int strokeIndex,
+        int totalStrokes,
+        Action<string>? onStatus,
+        Action<double, int, int>? onPointProgress)
+    {
+        if (stroke.Count == 0)
+            return 0.0;
+
+        long[] stepDelays = BuildHumanStrokeStepDelays(stroke, tierBaseStepTicks, strength, delayScale, rng);
+        var sw = Stopwatch.StartNew();
+        bool isDown = false;
+        int bypassSplitAt = rng.Next(7200, 8001);
+
+        for (int pIdx = 0; pIdx < stroke.Count; pIdx++)
+        {
+            if (_haltRequested || SkipCurrentLayerRequested) break;
+
+            int x = (int)MathF.Round(origin.X + stroke[pIdx].X);
+            int y = (int)MathF.Round(origin.Y + stroke[pIdx].Y);
+
+            if (pIdx == 0 || pIdx == stroke.Count - 1 || pIdx % 25 == 0)
+            {
+                onStatus?.Invoke($"{prefix}Stroke {strokeIndex + 1}/{totalStrokes}\nPoint {pIdx + 1}/{stroke.Count}");
+                onPointProgress?.Invoke((pIdx + 1) / (double)stroke.Count, pIdx + 1, stroke.Count);
+            }
+
+            if (!isDown)
+            {
+                isDown = true;
+                Vector2 curPos = NativeInput.MousePos;
+                Vector2 targetPos = new(x, y);
+                float dist = Vector2.Distance(curPos, targetPos);
+
+                var arc = BuildHumanizedArc(curPos, targetPos, strength, rng, allowOvershoot: allowOvershoot);
+                int subSteps = dist < 25f ? 1 : (dist < 100f ? 2 : 3);
+                int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
+                int microIdx = 0;
+
+                for (int i = 1; i < arc.Count && !_haltRequested && !SkipCurrentLayerRequested; i++)
+                {
+                    Vector2 segStart = arc[i - 1];
+                    Vector2 segEnd = arc[i];
+                    for (int sub = 1; sub <= subSteps; sub++)
+                    {
+                        if (_haltRequested || SkipCurrentLayerRequested) break;
+                        var pt = sub == subSteps
+                            ? segEnd
+                            : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
+                        NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
+                        double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
+                        double homingSlow = u > 0.65 ? (u - 0.65) * 2.8 : (u < 0.25 ? (0.25 - u) * 1.6 : 0.0);
+                        long arcTick = (long)Math.Round((15_500.0 + 11_000.0 * homingSlow) * (0.88 + rng.NextDouble() * 0.24));
+                        await NativeInput.WaitTicks(arcTick);
+                        microIdx++;
+                    }
+                }
+
+                if (_haltRequested || SkipCurrentLayerRequested) break;
+
+                double aimSettleMs = dist < 20f
+                    ? (6.0 + rng.NextDouble() * 7.0)
+                    : (dist < 100f ? (12.0 + rng.NextDouble() * 12.0) : (22.0 + rng.NextDouble() * 22.0));
+                NativeInput.MoveTo(x, y);
+                await NativeInput.WaitMs(aimSettleMs);
+                NativeInput.MouseDown(right: false);
+                await NativeInput.WaitMs(30.0 + rng.NextDouble() * 12.0);
+
+                // Tangential 1-px press-in along initial stroke direction
+                int nudgeDx = 0, nudgeDy = 0;
+                if (stroke.Count >= 2)
+                {
+                    Vector2 initDir = stroke[Math.Min(2, stroke.Count - 1)] - stroke[0];
+                    float iLen = initDir.Length();
+                    if (iLen > 0.25f)
+                    {
+                        nudgeDx = (int)MathF.Round(initDir.X / iLen);
+                        nudgeDy = (int)MathF.Round(initDir.Y / iLen);
+                    }
+                }
+                if (nudgeDx == 0 && nudgeDy == 0)
+                {
+                    nudgeDx = rng.Next(2) == 0 ? 1 : -1;
+                    nudgeDy = rng.Next(-1, 2);
+                }
+                NativeInput.MoveTo(Math.Max(0, x + nudgeDx), Math.Max(0, y + nudgeDy));
+                await NativeInput.WaitMs(5.0 + rng.NextDouble() * 4.0);
+                NativeInput.MoveTo(x, y);
+                await NativeInput.WaitMs(4.0 + rng.NextDouble() * 4.0);
+            }
+            else if (settings.FreeDrawBypass && pIdx % bypassSplitAt == 0)
+            {
+                NativeInput.MouseUp(right: false);
+                await NativeInput.WaitMs(18.0 + rng.NextDouble() * 6.0);
+                NativeInput.MouseDown(right: false);
+                await NativeInput.WaitMs(32.0 + rng.NextDouble() * 10.0);
+            }
+
+            if (IsPaused)
+            {
+                NativeInput.MouseUp(right: false);
+                string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                onStatus?.Invoke($"{prefix}PAUSED (Press {pauseKeyName} to resume)");
+                while (IsPaused && !_haltRequested && !SkipCurrentLayerRequested)
+                    await NativeInput.WaitMs(50);
+                if (_haltRequested || SkipCurrentLayerRequested) break;
+                await NativeInput.MoveHumanizedToAsync(x, y, strength, rng, allowOvershoot: allowOvershoot);
+                await NativeInput.WaitMs(28.0 + rng.NextDouble() * 16.0);
+                NativeInput.MouseDown(right: false);
+                await NativeInput.WaitMs(32.0 + rng.NextDouble() * 10.0);
+            }
+
+            NativeInput.MoveTo(x, y);
+            await NativeInput.WaitTicks(stepDelays[pIdx]);
+        }
+
+        if (!_haltRequested && !SkipCurrentLayerRequested)
+        {
+            double endCorner = stroke.Count >= 3 ? ComputeCornerFactor(stroke, stroke.Count - 2) : 0.0;
+            double preUpMs = (endCorner > 0.35 ? 20.0 : 13.0) + rng.NextDouble() * 9.0;
+            await NativeInput.WaitMs(preUpMs);
+        }
+        NativeInput.MouseUp(right: false);
+
+        // Airborne wrist follow-through coast after pen lift
+        if (allowOvershoot && stroke.Count >= 10 && !_haltRequested && !SkipCurrentLayerRequested)
+        {
+            Vector2 exitVec = stroke[^1] - stroke[Math.Max(0, stroke.Count - 4)];
+            float exitLen = exitVec.Length();
+            if (exitLen > 0.5f)
+            {
+                Vector2 exitDir = exitVec / exitLen;
+                float coastDist = (float)(2.0 + rng.NextDouble() * (2.5 * strength));
+                Vector2 liftOrigin = NativeInput.MousePos;
+                for (int cStep = 1; cStep <= 2 && !_haltRequested && !SkipCurrentLayerRequested; cStep++)
+                {
+                    Vector2 coastPt = liftOrigin + exitDir * (coastDist * (cStep / 2f));
+                    NativeInput.MoveTo(Math.Max(0, (int)MathF.Round(coastPt.X)), Math.Max(0, (int)MathF.Round(coastPt.Y)));
+                    await NativeInput.WaitMs(4.5 + rng.NextDouble() * 3.5);
+                }
+            }
+        }
+
+        return sw.Elapsed.TotalMilliseconds;
+    }
+
+    public static async Task<bool> DrawHumanStrokesAsync(
+        IReadOnlyList<HumanStroke> plan,
+        Vector2 origin,
+        DrawSettings settings,
+        string? layerHeader = null,
+        Action<string>? onStatus = null,
+        bool manageHotkeys = true,
+        Action<DrawProgress>? onProgress = null,
+        Action<int, int>? onStrokeCompleted = null,
+        int canvasWidth = 0,
+        int canvasHeight = 0)
+    {
+        if (plan is null || plan.Count == 0)
+            return true;
+
+        settings ??= new DrawSettings();
+
+        if (manageHotkeys)
+        {
+            if (IsRunning) return false;
+            IsRunning = true;
+            IsPaused = false;
+            _haltRequested = false;
+            SkipCurrentLayerRequested = false;
+            NativeInput.KeyReleased += OnGlobalKeyReleased;
+        }
+
+        try
+        {
+            string prefix = string.IsNullOrEmpty(layerHeader) ? "" : $"{layerHeader}\n";
+            string headline = string.IsNullOrEmpty(layerHeader) ? "Artist Drawing" : layerHeader;
+
+            if (manageHotkeys)
+            {
+                await NativeInput.WaitMs(160);
+                var firstPt = plan.FirstOrDefault(s => s?.Points is not null && s.Points.Count > 0)?.Points[0] ?? Vector2.Zero;
+                int focusX = canvasWidth > 0 ? (int)origin.X + canvasWidth / 2 : (int)(origin.X + firstPt.X);
+                int focusY = canvasHeight > 0 ? (int)origin.Y + canvasHeight / 2 : (int)(origin.Y + firstPt.Y);
+                NativeInput.FocusWindowAt(focusX, focusY);
+                await NativeInput.WaitMs(40);
+            }
+
+            IReadOnlyList<HumanStroke> strokes = settings.FreeDrawBypass
+                ? EnforceFreeDrawMaxHumanStrokeLength(plan, maxPointsPerStroke: 250)
+                : plan;
+
+            if (strokes.Count == 0)
+                return true;
+
+            double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
+            double delayScale = Math.Clamp(settings.HumanizeDelayScale, 0.5, 2.0);
+            long baseStepTicks = Math.Max(1000L, settings.IntervalTicks);
+            int undoPct = Math.Clamp(settings.HumanizeUndoRealismPct, 0, 10);
+            var rng = new Random();
+
+            var runSw = Stopwatch.StartNew();
+            double baselineSecPerStroke = EstimateDrawDuration(strokes, settings, layerCount: 1).TotalSeconds / strokes.Count;
+
+            int gestureStrokesDrawn = 0;
+            bool gesturePhaseHandled = false;
+            StrokeTier? prevTier = null;
+
+            for (int sIdx = 0; sIdx < strokes.Count; sIdx++)
+            {
+                if (_haltRequested || SkipCurrentLayerRequested) break;
+
+                var hs = strokes[sIdx];
+                if (hs?.Points is null || hs.Points.Count == 0) continue;
+
+                // Handle transition out of optional Gesture opener pass
+                if (prevTier == StrokeTier.Gesture && hs.Tier != StrokeTier.Gesture && gestureStrokesDrawn > 0 && !gesturePhaseHandled)
+                {
+                    gesturePhaseHandled = true;
+                    if (settings.HumanizeCanvasType == HumanizeCanvasType.SingleLayer && undoPct > 0)
+                    {
+                        await NativeInput.WaitMs(220.0 + rng.NextDouble() * 140.0);
+                        for (int u = 0; u < gestureStrokesDrawn && !_haltRequested && !SkipCurrentLayerRequested; u++)
+                        {
+                            await NativeInput.SendCtrlZAsync();
+                            await NativeInput.WaitMs(80.0 + rng.NextDouble() * 60.0);
+                        }
+                        if (settings.FreeDrawBypass && !_haltRequested && !SkipCurrentLayerRequested)
+                            await NativeInput.WaitMs(300.0);
+                    }
+                    else if (settings.HumanizeCanvasType == HumanizeCanvasType.MultiLayer && settings.PauseBetweenLayers)
+                    {
+                        IsPaused = true;
+                        string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                        onStatus?.Invoke($"{prefix}Gesture pass done — switch to Lineart layer, press {pauseKeyName}");
+                        while (IsPaused && !_haltRequested && !SkipCurrentLayerRequested)
+                            await NativeInput.WaitMs(50);
+                    }
+
+                    if (_haltRequested || SkipCurrentLayerRequested) break;
+                }
+
+                double speedMul = Math.Clamp(hs.SpeedMultiplier > 0 ? hs.SpeedMultiplier : 1.0, 0.4, 2.5);
+                long tierStepTicks = Math.Max(1000L, (long)Math.Round(baseStepTicks / speedMul));
+                bool allowOvershoot = settings.HumanizeOvershoot && hs.AllowOvershoot;
+
+                // Optional Undo Realism (0-10% on Tier 1 MacroStructure strokes): draw slightly offset, pause, Ctrl+Z, redraw cleanly
+                if (undoPct > 0 && hs.Tier == StrokeTier.MacroStructure && hs.Points.Count >= 6 && rng.Next(100) < undoPct)
+                {
+                    var missStroke = BuildImperfectAttemptStroke(hs.Points, strength, rng);
+                    await ExecuteHumanStrokePointsAsync(
+                        missStroke,
+                        origin,
+                        settings,
+                        tierStepTicks,
+                        strength,
+                        delayScale,
+                        allowOvershoot,
+                        rng,
+                        prefix,
+                        sIdx,
+                        strokes.Count,
+                        onStatus,
+                        onPointProgress: null);
+
+                    if (!_haltRequested && !SkipCurrentLayerRequested)
+                    {
+                        await NativeInput.WaitMs(250.0 + rng.NextDouble() * 150.0);
+                        await NativeInput.SendCtrlZAsync();
+                        await NativeInput.WaitMs(settings.FreeDrawBypass ? (420.0 + rng.NextDouble() * 120.0) : (100.0 + rng.NextDouble() * 60.0));
+                    }
+
+                    if (_haltRequested || SkipCurrentLayerRequested) break;
+                }
+
+                int capturedIdx = sIdx;
+                double elapsedMs = await ExecuteHumanStrokePointsAsync(
+                    hs.Points,
+                    origin,
+                    settings,
+                    tierStepTicks,
+                    strength,
+                    delayScale,
+                    allowOvershoot,
+                    rng,
+                    prefix,
+                    sIdx,
+                    strokes.Count,
+                    onStatus,
+                    onPointProgress: onProgress is null ? null : (frac, ptNum, ptTotal) =>
+                    {
+                        double pct = Math.Clamp((capturedIdx + frac) * 100.0 / strokes.Count, 0.0, 100.0);
+                        double secPerStroke = capturedIdx >= 3
+                            ? (runSw.Elapsed.TotalSeconds / capturedIdx) * 0.7 + baselineSecPerStroke * 0.3
+                            : baselineSecPerStroke;
+                        double remSec = Math.Max(0.0, (strokes.Count - capturedIdx) * secPerStroke);
+                        onProgress.Invoke(new DrawProgress
+                        {
+                            Percent = pct,
+                            Headline = headline,
+                            Detail = $"{hs.Tier} · Stroke {capturedIdx + 1}/{strokes.Count} · Pt {ptNum}/{ptTotal}",
+                            RemainingEta = FormatDuration(TimeSpan.FromSeconds(remSec))
+                        });
+                    });
+
+                if (hs.Tier == StrokeTier.Gesture)
+                    gestureStrokesDrawn++;
+
+                prevTier = hs.Tier;
+                onStrokeCompleted?.Invoke(sIdx + 1, strokes.Count);
+
+                if (!_haltRequested && !SkipCurrentLayerRequested)
+                {
+                    int cooldownMs = ComputeEffectiveStrokeCooldownMs(
+                        settings,
+                        hs.Points.Count,
+                        elapsedMs,
+                        sIdx,
+                        rng);
+
+                    if (sIdx + 1 < strokes.Count)
+                    {
+                        var nextHs = strokes[sIdx + 1];
+                        bool regionOrTierChanged = nextHs.Tier != hs.Tier || nextHs.RegionClusterId != hs.RegionClusterId;
+                        double rhythmGapMs = regionOrTierChanged
+                            ? (220.0 + rng.NextDouble() * 330.0) * delayScale
+                            : (40.0 + rng.NextDouble() * 90.0) * delayScale;
+
+                        double waitMs = Math.Max(cooldownMs, rhythmGapMs);
+                        if (waitMs > 0.0)
+                            await NativeInput.WaitMs(waitMs);
+                    }
+                    else if (!manageHotkeys && settings.FreeDrawBypass)
+                    {
+                        int layerTailMs = Math.Min(cooldownMs, 500);
+                        if (layerTailMs > 0)
+                            await NativeInput.WaitMs(layerTailMs);
+                    }
+                }
+            }
+
+            return !_haltRequested && !SkipCurrentLayerRequested;
+        }
+        finally
+        {
+            NativeInput.MouseUp(right: false);
+            if (manageHotkeys)
+            {
+                NativeInput.KeyReleased -= OnGlobalKeyReleased;
+                IsRunning = false;
+                IsPaused = false;
+                SkipCurrentLayerRequested = false;
+            }
+        }
+    }
+
+    private static SKBitmap BuildCompositeBitmapFromLayers(IReadOnlyList<ColorLayer> layers)
+    {
+        int w = Math.Max(1, layers[0].MaskBitmap.Width);
+        int h = Math.Max(1, layers[0].MaskBitmap.Height);
+        var composite = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(composite);
+        canvas.Clear(SKColors.White);
+        for (int i = 0; i < layers.Count; i++)
+        {
+            if (layers[i]?.MaskBitmap is not null && layers[i].IsEnabled)
+                canvas.DrawBitmap(layers[i].MaskBitmap, 0, 0);
+        }
+        return composite;
+    }
+
+    private static async Task SwitchToColorLayerAsync(
+        ColorLayer layer,
+        bool isFirstClick,
+        AutoColorMode mode,
+        List<MacroAction> macroActions,
+        int switchDelay,
+        bool isHumanize,
+        double strength,
+        Random? rng)
+    {
+        if (mode == AutoColorMode.PaletteSwatches && layer.SwatchPosition.HasValue)
+        {
+            var pos = layer.SwatchPosition.Value;
+            await NativeInput.ReliableClickAt(
+                (int)pos.X, (int)pos.Y, right: false, holdMs: 45,
+                humanize: isHumanize, humanizeStrength: strength, rng: rng);
+            if (isFirstClick)
+            {
+                await NativeInput.WaitMs(isHumanize ? (50.0 + rng!.NextDouble() * 30.0) : 60.0);
+                await NativeInput.ReliableClickAt(
+                    (int)pos.X, (int)pos.Y, right: false, holdMs: 45,
+                    humanize: isHumanize, humanizeStrength: strength, rng: rng);
+            }
+            double actualSwitch = isHumanize
+                ? Math.Max(50.0, switchDelay * (0.90 + rng!.NextDouble() * 0.28))
+                : switchDelay;
+            await NativeInput.WaitMs(actualSwitch);
+        }
+        else if (mode == AutoColorMode.QuantizeHex && macroActions.Count > 0)
+        {
+            foreach (var step in macroActions.Select(a => a.CloneWithColor(layer.Color)))
+            {
+                if (_haltRequested || SkipCurrentLayerRequested) break;
+                await step.ExecuteAsync(humanize: isHumanize, humanizeStrength: strength, rng: rng);
+                double stepDelay = Math.Max(15, step.DelayMs);
+                if (isHumanize)
+                    stepDelay = Math.Max(15.0, stepDelay * (0.85 + rng!.NextDouble() * 0.40));
+                await NativeInput.WaitMs(stepDelay);
+            }
+
+            if (!_haltRequested && !SkipCurrentLayerRequested)
+            {
+                double actualSwitch = isHumanize
+                    ? Math.Max(50.0, switchDelay * (0.90 + rng!.NextDouble() * 0.28))
+                    : switchDelay;
+                await NativeInput.WaitMs(actualSwitch);
+            }
+        }
+    }
+
     public static async Task<(bool Completed, int LayersDrawn)> DrawColorLayersAsync(
         List<ColorLayer> layers,
         AutoColorMode mode,
@@ -2357,7 +3393,8 @@ public static class StrokeEngine
         DrawSettings settings,
         Action<string>? onStatus = null,
         Action<DrawProgress>? onProgress = null,
-        Action<ColorLayer>? onLayerCompleted = null)
+        Action<ColorLayer>? onLayerCompleted = null,
+        SKBitmap? sourceBitmap = null)
     {
         var activeLayers = layers.Where(l => l.IsEnabled && l.PixelCount > 0).ToList();
         if (activeLayers.Count == 0 || IsRunning) return (false, 0);
@@ -2385,6 +3422,173 @@ public static class StrokeEngine
             bool isHumanize = settings.Mode == DrawMode.Humanize;
             double strength = Math.Clamp(settings.HumanizeStrength, 0.1, 1.0);
             Random? rng = isHumanize ? new Random() : null;
+
+            // v2.3 Artist-Grade Speedpaint Color workflow (Bot mode below stays 100% untouched!)
+            if (isHumanize && settings.HumanizeStyle == HumanizeStyle.SpeedpaintColor)
+            {
+                using SKBitmap? tempComposite = sourceBitmap is null ? BuildCompositeBitmapFromLayers(activeLayers) : null;
+                SKBitmap planSource = sourceBitmap ?? tempComposite!;
+
+                onStatus?.Invoke("Planning speedpaint layers & CSI lineart...");
+                var (lineart, layerFills) = BuildHumanizedColorSpeedpaintPlan(planSource, activeLayers, settings, rng);
+
+                int inkIdx = lineart.FirstOrDefault()?.TargetLayerIndex ?? FindDarkestActiveLayerIndex(activeLayers);
+                if (inkIdx < 0 || inkIdx >= activeLayers.Count)
+                    inkIdx = activeLayers.Count - 1;
+
+                var orderedFillIndices = layerFills.Keys
+                    .Where(idx => idx >= 0 && idx < activeLayers.Count)
+                    .OrderByDescending(idx =>
+                    {
+                        var c = activeLayers[idx].Color;
+                        return 0.299 * c.Red + 0.587 * c.Green + 0.114 * c.Blue;
+                    })
+                    .ThenByDescending(idx => activeLayers[idx].PixelCount)
+                    .ToList();
+
+                var allPlanned = OrderSpeedpaintPlanStrokes(lineart, layerFills, activeLayers, settings.HumanizeCanvasType);
+                int totalPlanStrokes = Math.Max(1, allPlanned.Count);
+                double planBaselineTotalSec = EstimateDrawDuration(allPlanned, settings, layerCount: activeLayers.Count).TotalSeconds;
+                double planBaselineSecPerStroke = Math.Max(0.15, planBaselineTotalSec / totalPlanStrokes);
+                int planStrokesDone = 0;
+                var speedSw = Stopwatch.StartNew();
+                bool firstColorSwitch = true;
+                int? currentColorIdx = null;
+
+                async Task<bool> RunSpeedpaintPassAsync(
+                    string passHeader,
+                    ColorLayer passLayer,
+                    int passColorIdx,
+                    IReadOnlyList<HumanStroke> passStrokes,
+                    bool isLayerFillPass)
+                {
+                    if (_haltRequested || passStrokes.Count == 0)
+                        return !_haltRequested;
+
+                    SkipCurrentLayerRequested = false;
+
+                    if (currentColorIdx != passColorIdx)
+                    {
+                        onStatus?.Invoke($"{passHeader}\nSwitching color...");
+                        onProgress?.Invoke(new DrawProgress
+                        {
+                            Percent = Math.Clamp(planStrokesDone * 100.0 / totalPlanStrokes, 0.0, 99.9),
+                            Headline = passHeader,
+                            Detail = "Switching color...",
+                            RemainingEta = FormatDuration(TimeSpan.FromSeconds(Math.Max(0.0, (totalPlanStrokes - planStrokesDone) * planBaselineSecPerStroke)))
+                        });
+
+                        await SwitchToColorLayerAsync(passLayer, firstColorSwitch, mode, macroActions, switchDelay, true, strength, rng);
+                        firstColorSwitch = false;
+                        currentColorIdx = passColorIdx;
+                    }
+
+                    if (_haltRequested) return false;
+                    if (SkipCurrentLayerRequested)
+                    {
+                        planStrokesDone = Math.Min(totalPlanStrokes, planStrokesDone + passStrokes.Count);
+                        if (isLayerFillPass) onLayerCompleted?.Invoke(passLayer);
+                        return false;
+                    }
+
+                    if (settings.PauseBetweenLayers)
+                    {
+                        IsPaused = true;
+                        string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                        onStatus?.Invoke($"{passHeader}\nPick {passLayer.DisplayHex}, then press {pauseKeyName} to draw");
+                        while (IsPaused && !_haltRequested && !SkipCurrentLayerRequested)
+                            await NativeInput.WaitMs(50);
+                    }
+
+                    if (_haltRequested) return false;
+                    if (SkipCurrentLayerRequested)
+                    {
+                        planStrokesDone = Math.Min(totalPlanStrokes, planStrokesDone + passStrokes.Count);
+                        if (isLayerFillPass) onLayerCompleted?.Invoke(passLayer);
+                        return false;
+                    }
+
+                    int baseDone = planStrokesDone;
+                    bool ok = await DrawHumanStrokesAsync(
+                        passStrokes,
+                        origin,
+                        settings,
+                        layerHeader: passHeader,
+                        onStatus: onStatus,
+                        manageHotkeys: false,
+                        onProgress: null,
+                        onStrokeCompleted: (doneInPass, totalInPass) =>
+                        {
+                            planStrokesDone = Math.Min(totalPlanStrokes, baseDone + doneInPass);
+                            int rem = Math.Max(0, totalPlanStrokes - planStrokesDone);
+                            double secPer = planStrokesDone >= 3
+                                ? (speedSw.Elapsed.TotalSeconds / planStrokesDone) * 0.7 + planBaselineSecPerStroke * 0.3
+                                : planBaselineSecPerStroke;
+                            onProgress?.Invoke(new DrawProgress
+                            {
+                                Percent = Math.Clamp(planStrokesDone * 100.0 / totalPlanStrokes, 0.0, 100.0),
+                                Headline = passHeader,
+                                Detail = $"Stroke {doneInPass}/{totalInPass}",
+                                RemainingEta = FormatDuration(TimeSpan.FromSeconds(rem * secPer))
+                            });
+                        },
+                        canvasWidth: planSource.Width,
+                        canvasHeight: planSource.Height);
+
+                    planStrokesDone = Math.Max(planStrokesDone, Math.Min(totalPlanStrokes, baseDone + passStrokes.Count));
+                    if (isLayerFillPass)
+                        onLayerCompleted?.Invoke(passLayer);
+                    return ok;
+                }
+
+                if (settings.HumanizeCanvasType == HumanizeCanvasType.MultiLayer)
+                {
+                    // MultiLayer: Global CSI Lineart FIRST, optional pause to add layer below, then marker fill layers
+                    if (lineart.Count > 0 && !_haltRequested)
+                    {
+                        var inkLayer = activeLayers[inkIdx];
+                        await RunSpeedpaintPassAsync($"Lineart Pass ({inkLayer.DisplayHex})", inkLayer, inkIdx, lineart, isLayerFillPass: false);
+
+                        if (!_haltRequested && settings.PauseBetweenLayers && orderedFillIndices.Count > 0)
+                        {
+                            IsPaused = true;
+                            string pauseKeyName = HotkeyConfig.FormatShortKeyName(PauseHotkey);
+                            onStatus?.Invoke($"Lineart done!\nAdd a color layer below, then press {pauseKeyName} to paint fills");
+                            while (IsPaused && !_haltRequested)
+                                await NativeInput.WaitMs(50);
+                        }
+                    }
+
+                    for (int fi = 0; fi < orderedFillIndices.Count && !_haltRequested; fi++)
+                    {
+                        int idx = orderedFillIndices[fi];
+                        var layer = activeLayers[idx];
+                        string header = $"Fill {fi + 1}/{orderedFillIndices.Count} ({layer.DisplayHex})";
+                        bool ok = await RunSpeedpaintPassAsync(header, layer, idx, layerFills[idx], isLayerFillPass: true);
+                        if (ok) drawnCount++;
+                    }
+                }
+                else
+                {
+                    // SingleLayer: Flat/shadow marker fill layers FIRST (lightest -> darker), crisp CSI lineart LAST on top
+                    for (int fi = 0; fi < orderedFillIndices.Count && !_haltRequested; fi++)
+                    {
+                        int idx = orderedFillIndices[fi];
+                        var layer = activeLayers[idx];
+                        string header = $"Layer {fi + 1}/{orderedFillIndices.Count} ({layer.DisplayHex})";
+                        bool ok = await RunSpeedpaintPassAsync(header, layer, idx, layerFills[idx], isLayerFillPass: true);
+                        if (ok) drawnCount++;
+                    }
+
+                    if (lineart.Count > 0 && !_haltRequested)
+                    {
+                        var inkLayer = activeLayers[inkIdx];
+                        await RunSpeedpaintPassAsync($"Lineart Finish ({inkLayer.DisplayHex})", inkLayer, inkIdx, lineart, isLayerFillPass: false);
+                    }
+                }
+
+                return (!_haltRequested, drawnCount);
+            }
 
             int totalEstimatedStrokes = Math.Max(1, activeLayers.Sum(l => Math.Max(1, l.StrokeCount)));
             double baselineTotalSec = activeLayers.Sum(l => l.EstimatedDuration > TimeSpan.Zero ? l.EstimatedDuration.TotalSeconds : Math.Max(1, l.StrokeCount) * 1.05);
@@ -2506,6 +3710,42 @@ public static class StrokeEngine
                 onLayerCompleted?.Invoke(layer);
                 if (layerCompleted)
                     drawnCount++;
+            }
+
+            if (isHumanize && settings.HumanizeStyle == HumanizeStyle.ShadedSketch && !_haltRequested)
+            {
+                using SKBitmap? tempComposite = sourceBitmap is null ? BuildCompositeBitmapFromLayers(activeLayers) : null;
+                SKBitmap hatchSrc = sourceBitmap ?? tempComposite!;
+                var hatches = ArtisticFillEngine.GenerateCrossHatchStrokes(
+                    hatchSrc,
+                    hatchDensity: Math.Clamp(settings.HumanizeHatchDensity, 1, 5),
+                    humanizeStrength: strength,
+                    minStrokePoints: Math.Max(3, Math.Clamp(settings.HumanizeMinContourLength, 1, 50)),
+                    rng: rng);
+
+                if (hatches.Count > 0)
+                {
+                    int inkIdx = FindDarkestActiveLayerIndex(activeLayers);
+                    if (inkIdx >= 0)
+                    {
+                        var inkLayer = activeLayers[inkIdx];
+                        await SwitchToColorLayerAsync(inkLayer, isFirstClick: false, mode, macroActions, switchDelay, true, strength, rng);
+                        if (!_haltRequested)
+                        {
+                            await DrawHumanStrokesAsync(
+                                hatches,
+                                origin,
+                                settings,
+                                layerHeader: $"Shading Hatch ({inkLayer.DisplayHex})",
+                                onStatus: onStatus,
+                                manageHotkeys: false,
+                                onProgress: null,
+                                onStrokeCompleted: null,
+                                canvasWidth: hatchSrc.Width,
+                                canvasHeight: hatchSrc.Height);
+                        }
+                    }
+                }
             }
 
             return (!_haltRequested, drawnCount);
