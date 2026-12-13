@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.5" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -290,10 +290,10 @@
                           <TextBlock Classes="Muted" Text="Style"/>
                           <ComboBox Name="AutoColorHumanizeStyleCombo" SelectedIndex="2" FontSize="11"
                                     Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
-                                    ToolTip.Tip="Humanize Artist Style: Artist Lineart (clean CSI ink), Shaded Sketch (lineart + tonal cross-hatching), or Speedpaint Color (diagonal marker fills + crisp CSI lineart).">
+                                    ToolTip.Tip="Exact Speedpaint (Bot Quality) preserves 100% of Bot Mode crispness, sharp corners, and solid coverage (zero white seams, zero hollow dark areas, zero dropped eye dots) while drawing in human artist order &amp; motion. Artist Lineart and Shaded Sketch are stylized outline/hatched modes.">
                             <ComboBoxItem Content="Artist Lineart"/>
                             <ComboBoxItem Content="Shaded Sketch"/>
-                            <ComboBoxItem Content="Speedpaint Color"/>
+                            <ComboBoxItem Content="Exact Speedpaint (Bot Quality)"/>
                           </ComboBox>
                         </StackPanel>
                         <StackPanel Grid.Column="2" Spacing="2">
@@ -617,10 +617,10 @@
                             <TextBlock Classes="Muted" Text="Style"/>
                             <ComboBox Name="GeneralHumanizeStyleCombo" SelectedIndex="2" FontSize="11"
                                       Padding="6,3" MinHeight="26" HorizontalAlignment="Stretch"
-                                      ToolTip.Tip="Humanize Artist Style: Artist Lineart (clean CSI ink), Shaded Sketch (lineart + tonal cross-hatching), or Speedpaint Color (diagonal marker fills + crisp CSI lineart).">
+                                      ToolTip.Tip="Exact Speedpaint (Bot Quality) preserves 100% of Bot Mode crispness, sharp corners, and solid coverage (zero white seams, zero hollow dark areas, zero dropped eye dots) while drawing in human artist order &amp; motion. Artist Lineart and Shaded Sketch are stylized outline/hatched modes.">
                               <ComboBoxItem Content="Artist Lineart"/>
                               <ComboBoxItem Content="Shaded Sketch"/>
-                              <ComboBoxItem Content="Speedpaint Color"/>
+                              <ComboBoxItem Content="Exact Speedpaint (Bot Quality)"/>
                             </ComboBox>
                           </StackPanel>
                           <StackPanel Grid.Column="2" Spacing="2">

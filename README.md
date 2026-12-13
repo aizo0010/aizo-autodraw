@@ -11,8 +11,12 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
-- **Two Drawing Modes: Bot & Artist-Grade Humanized Speedpaint Engine (`v2.4`)**
+- **Two Drawing Modes: Bot & Pixel-Faithful Artist Humanize (`v2.5`)**
   - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision (100% untouched).
+  - **Pixel-Faithful Artist Mode — Bot-Quality Humanize Parity (`v2.5`):** Default **`Exact Speedpaint (Bot Quality)`** mode delivers Bot-grade pixel fidelity while drawing in genuine human artist order and motion:
+    - **Sub-Pixel CSI Fidelity (`0.35–0.60 px`) & `35°` Sharp Corner Preservation:** Tight Ramer-Douglas-Peucker simplification and dense `1.0–1.25 px` Catmull-Rom resampling remove 1-px staircases while keeping anime tips, eyes, hair spikes, and sharp vertices razor-sharp (`<= 0.75 px`), with zero drift on micro-details (`< 20 px`).
+    - **Exact Perimeter-First + Diagonal Marker Fills (Zero White Seams):** Traces each quantized color layer's exact 1-px perimeter contour before sweeping diagonal marker fills strictly clamped inside the mask — zero white halos between adjacent color regions, zero hollow dark areas, and zero dropped 1–2 px eye dots.
+    - **Full B&W Solid-Area Fidelity:** Monochrome `Exact Speedpaint` uses the exact same `ScanMask` coverage as Bot Mode (with **Artist Lineart** and **Shaded Sketch** available as stylized outline/cross-hatched modes).
   - **Auto Brush Thickness (Size) & Auto Transparency (Opacity) (`v2.4`):**
     - **One-Click Box Pickers & Test Buttons:** Pick your game/app's Brush Size and Transparency boxes directly from the screen (same reliable Win32 hardware typing macro as Hex color switching), with instant **Test** buttons.
     - **Calibrated App Presets:** Out-of-the-box **Roblox *Free Draw!* (`0.05–2.00` thickness, `0–95%` transparency where `0` = solid, `28 px/unit`)** and **Art App (`1–100 px`, Opacity `100–5` for Krita/Photoshop/CSP)** plus full **Custom** tuning.

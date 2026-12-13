@@ -16,6 +16,33 @@ public static class ArtisticFillEngine
         public List<Vector2> Points = new();
     }
 
+    public static (byte[,] BoundaryMask, byte[,] InteriorMask) SplitBoundaryAndInterior(byte[,] mask)
+    {
+        if (mask is null)
+            return (new byte[0, 0], new byte[0, 0]);
+
+        int width = mask.GetLength(0);
+        int height = mask.GetLength(1);
+        var boundary = new byte[width, height];
+        var interior = new byte[width, height];
+
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (mask[x, y] == 0) continue;
+
+            bool isBoundary = x == 0 || y == 0 || x == width - 1 || y == height - 1
+                              || mask[x - 1, y] == 0 || mask[x + 1, y] == 0
+                              || mask[x, y - 1] == 0 || mask[x, y + 1] == 0;
+            if (isBoundary)
+                boundary[x, y] = 1;
+            else
+                interior[x, y] = 1;
+        }
+
+        return (boundary, interior);
+    }
+
     public static List<HumanStroke> GenerateMarkerFillStrokes(
         byte[,] interiorMask,
         int scanlineStep = 3,
@@ -54,7 +81,7 @@ public static class ArtisticFillEngine
 
         int step = Math.Clamp(scanlineStep, 1, 14);
         double s = Math.Clamp(humanizeStrength, 0.0, 1.0);
-        int minPts = Math.Max(2, minStrokePoints);
+        int minPts = Math.Max(1, minStrokePoints);
         var rand = rng ?? Random.Shared;
 
         // Brush-aware thick core fill + narrow-pocket fallback pass
@@ -70,7 +97,7 @@ public static class ArtisticFillEngine
                 height,
                 thickStep,
                 s,
-                minPts,
+                Math.Max(2, minPts),
                 rand,
                 alreadyEroded: true,
                 targetBrushSize: fillBrushSize,
@@ -105,6 +132,12 @@ public static class ArtisticFillEngine
                     targetBrushSize: fallbackBrushSize ?? fillBrushSize,
                     targetTransparencyPct: fillTransparencyPct,
                     fillBrushRadiusPx: 1f);
+
+                for (int i = 0; i < pocketStrokes.Count; i++)
+                {
+                    CsiCurveFitter.ClampPointsToMask(pocketStrokes[i].Points, interiorMask);
+                    pocketStrokes[i].ArcLength = HumanStrokeGeometry.ComputeArcLength(pocketStrokes[i].Points);
+                }
 
                 int clusterOffset = coreStrokes.Count > 0 ? coreStrokes.Count : 0;
                 for (int i = 0; i < pocketStrokes.Count; i++)
@@ -261,34 +294,61 @@ public static class ArtisticFillEngine
                 c,
                 rand);
 
-            // Narrow-channel fallback: if a thin 2-4 px ribbon is too narrow for rotated cross-scans,
-            // trace its single clean centerline sweep strictly inside the original component mask.
-            if (compStrokes.Count == 0 && !alreadyEroded && pixels.Count >= minPts)
+            // Narrow-channel & tiny-blob fallback: if a thin ribbon or small 1-4 px dot/glint
+            // produced 0 rotated zigzag strokes, fall back to centerline skeleton or ordered pixel visit
+            // strictly inside the component mask so tiny details are NEVER silently dropped.
+            if (compStrokes.Count == 0 && !alreadyEroded)
             {
-                byte[,] singleCompMask = new byte[width, height];
                 var origComp = components[compId - 1];
-                for (int k = 0; k < origComp.Count; k++)
-                    singleCompMask[origComp[k].x, origComp[k].y] = 1;
-
-                var thinChains = LineartExtractor.ExtractCenterlineSkeleton(singleCompMask, minContourLength: Math.Min(minPts, 2));
-                foreach (var chain in thinChains)
+                if (origComp.Count >= minPts)
                 {
-                    if (chain.Count < 2) continue;
-                    compStrokes.Add(new HumanStroke
+                    if (origComp.Count >= 4)
                     {
-                        Points = chain,
-                        Tier = StrokeTier.MarkerFill,
-                        RegionClusterId = c,
-                        ArcLength = HumanStrokeGeometry.ComputeArcLength(chain),
-                        ImportanceScore = chain.Count,
-                        AllowOvershoot = false,
-                        SpeedMultiplier = 1.15
-                    });
+                        byte[,] singleCompMask = new byte[width, height];
+                        for (int k = 0; k < origComp.Count; k++)
+                            singleCompMask[origComp[k].x, origComp[k].y] = 1;
+
+                        var thinChains = LineartExtractor.ExtractCenterlineSkeleton(singleCompMask, minContourLength: Math.Min(minPts, 2));
+                        foreach (var chain in thinChains)
+                        {
+                            if (chain.Count < 2) continue;
+                            compStrokes.Add(new HumanStroke
+                            {
+                                Points = chain,
+                                Tier = StrokeTier.MarkerFill,
+                                RegionClusterId = c,
+                                ArcLength = HumanStrokeGeometry.ComputeArcLength(chain),
+                                ImportanceScore = chain.Count,
+                                AllowOvershoot = false,
+                                SpeedMultiplier = 1.15
+                            });
+                        }
+                    }
+
+                    if (compStrokes.Count == 0)
+                    {
+                        var directPts = BuildOrderedPixelVisitStroke(origComp);
+                        if (directPts.Count > 0)
+                        {
+                            compStrokes.Add(new HumanStroke
+                            {
+                                Points = directPts,
+                                Tier = StrokeTier.MarkerFill,
+                                RegionClusterId = c,
+                                ArcLength = HumanStrokeGeometry.ComputeArcLength(directPts),
+                                ImportanceScore = directPts.Count,
+                                AllowOvershoot = false,
+                                SpeedMultiplier = 1.00
+                            });
+                        }
+                    }
                 }
             }
 
             for (int i = 0; i < compStrokes.Count; i++)
             {
+                CsiCurveFitter.ClampPointsToMask(compStrokes[i].Points, interiorMask);
+                compStrokes[i].ArcLength = HumanStrokeGeometry.ComputeArcLength(compStrokes[i].Points);
                 compStrokes[i].TargetBrushSize = targetBrushSize;
                 compStrokes[i].TargetTransparencyPct = targetTransparencyPct;
                 compStrokes[i].FillBrushRadiusPx = fillBrushRadiusPx;
@@ -406,6 +466,57 @@ public static class ArtisticFillEngine
 
         int nextClusterId = 1;
         return ArtistChoreographer.ClusterStrokesSpatially(rawHatches, width, height, s, ref nextClusterId, rand);
+    }
+
+    private static List<Vector2> BuildOrderedPixelVisitStroke(List<(int x, int y)> pixels)
+    {
+        int n = pixels.Count;
+        if (n == 0)
+            return new List<Vector2>();
+        if (n == 1)
+            return new List<Vector2> { new Vector2(pixels[0].x, pixels[0].y) };
+
+        // Order pixels greedily by nearest neighbor starting from top-leftmost pixel
+        int startIdx = 0;
+        for (int i = 1; i < n; i++)
+        {
+            if (pixels[i].y < pixels[startIdx].y || (pixels[i].y == pixels[startIdx].y && pixels[i].x < pixels[startIdx].x))
+                startIdx = i;
+        }
+
+        var used = new bool[n];
+        var ordered = new List<Vector2>(n);
+        int cur = startIdx;
+        used[cur] = true;
+        ordered.Add(new Vector2(pixels[cur].x, pixels[cur].y));
+
+        for (int step = 1; step < n; step++)
+        {
+            int bestIdx = -1;
+            int bestDistSq = int.MaxValue;
+            int cx = pixels[cur].x;
+            int cy = pixels[cur].y;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (used[i]) continue;
+                int dx = pixels[i].x - cx;
+                int dy = pixels[i].y - cy;
+                int dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) break;
+            used[bestIdx] = true;
+            cur = bestIdx;
+            ordered.Add(new Vector2(pixels[cur].x, pixels[cur].y));
+        }
+
+        return ordered;
     }
 
     private static byte[,] ErodeBy1Px(byte[,] mask, int width, int height)

@@ -921,7 +921,7 @@ public partial class MainWindow : Window
         {
             HumanizeStyle.ArtistLineart => "Artist Lineart",
             HumanizeStyle.ShadedSketch => "Shaded Sketch",
-            _ => "Speedpaint Color"
+            _ => "Exact Speedpaint"
         };
 
     private void ApplyHumanizeStyle(HumanizeStyle style)
@@ -1865,13 +1865,19 @@ public partial class MainWindow : Window
                     for (int idx = 0; idx < _autoColorResult.Layers.Count; idx++)
                     {
                         var layer = _autoColorResult.Layers[idx];
-                        IReadOnlyList<HumanStroke> fills = layerFills.TryGetValue(idx, out var list)
-                            ? list
-                            : Array.Empty<HumanStroke>();
-                        if (drawSettings.FreeDrawBypass && fills.Count > 0)
-                            fills = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(fills);
-                        layer.StrokeCount = fills.Count;
-                        layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(fills, drawSettings, layerCount: 1);
+                        var combinedLayerStrokes = new List<HumanStroke>();
+                        if (layerFills.TryGetValue(idx, out var list) && list.Count > 0)
+                            combinedLayerStrokes.AddRange(list);
+                        for (int li = 0; li < lineart.Count; li++)
+                        {
+                            if (lineart[li].TargetLayerIndex == idx)
+                                combinedLayerStrokes.Add(lineart[li]);
+                        }
+                        IReadOnlyList<HumanStroke> layerPlan = drawSettings.FreeDrawBypass && combinedLayerStrokes.Count > 0
+                            ? StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(combinedLayerStrokes)
+                            : combinedLayerStrokes;
+                        layer.StrokeCount = layerPlan.Count;
+                        layer.EstimatedDuration = StrokeEngine.EstimateDrawDuration(layerPlan, drawSettings, layerCount: 1);
                         ColorLayers.Add(layer);
                     }
 
