@@ -159,7 +159,7 @@
                      Foreground="#FAFAFA" VerticalAlignment="Center"/>
           <Border Background="#18181D" BorderBrush="#2A2A32" BorderThickness="1"
                   CornerRadius="10" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Text="v2.7" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+            <TextBlock Text="v2.8" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
           </Border>
         </StackPanel>
 
@@ -189,7 +189,7 @@
         <Border Grid.Row="0" Background="#050507" BorderBrush="#222227" BorderThickness="1"
                 CornerRadius="10" ClipToBounds="True"
                 ToolTip.Tip="Image preview area. Right-click to Open, Paste (Ctrl+V), Save Processed PNG, or Clear Image.">
-          <Panel Background="Transparent">
+          <Panel Name="PreviewCanvasPanel" Background="Transparent">
             <Panel.ContextMenu>
               <ContextMenu>
                 <MenuItem Name="MenuOpenImage" Header="Open Image..."
@@ -199,6 +199,8 @@
                 <MenuItem Name="MenuSaveImage" Header="Save Processed PNG..."
                           ToolTip.Tip="Save the current processed preview as a PNG file."/>
                 <Separator/>
+                <MenuItem Name="MenuClearStartPin" Header="Reset Start Pin (Auto Focal)"
+                          ToolTip.Tip="Clear any pinned start point and return to automatic Head/Focal mass detection."/>
                 <MenuItem Name="MenuClearImage" Header="Clear Image"
                           ToolTip.Tip="Clear the current image and reset all processed layers."/>
               </ContextMenu>
@@ -209,7 +211,13 @@
             <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8"
                     Background="#DD0E0E12" BorderBrush="#262630" BorderThickness="1"
                     CornerRadius="7" Padding="8,3">
-              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <CheckBox Name="PinStartModeCheck" IsChecked="False" FontSize="11" MinHeight="20"
+                          Content="Pin Start"
+                          ToolTip.Tip="Toggle ON, then left-click anywhere on the preview (such as a character's face) to force Humanize Mode to start drawing from that exact spot. (Tip: Ctrl+Click works anytime!)"/>
+                <Button Name="AutoStartPinBtn" Padding="6,2" MinHeight="20" FontSize="10.5"
+                        Content="Auto Start"
+                        ToolTip.Tip="Clear any pinned start point and return to automatic Head/Focal mass detection."/>
                 <CheckBox Name="PreviewPaperCheck" IsChecked="True" FontSize="11" MinHeight="20"
                           Content="White Paper"
                           ToolTip.Tip="Preview Humanize strokes as dark graphite/ink on crisp white paper instead of neon tier colors on dark background."/>

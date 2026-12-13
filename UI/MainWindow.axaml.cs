@@ -64,6 +64,7 @@ public partial class MainWindow : Window
     private bool _isPickingTranspBox;
     private Vector2? _sizeBoxPos;
     private Vector2? _transpBoxPos;
+    private Vector2? _humanizeStartPinNorm;
     private bool _applyingBrushPreset;
     private double _brushSizeMin = 0.05;
     private double _brushSizeMax = 2.00;
@@ -159,7 +160,19 @@ public partial class MainWindow : Window
         MenuOpenImage.Click += async (_, _) => await OpenImageDialogAsync();
         MenuPasteImage.Click += async (_, _) => await PasteFromClipboardAsync();
         MenuSaveImage.Click += async (_, _) => await SaveProcessedImageAsync();
+        MenuClearStartPin.Click += (_, _) => ClearStartPin(announce: true);
         MenuClearImage.Click += (_, _) => ClearImage();
+        AutoStartPinBtn.Click += (_, _) => ClearStartPin(announce: true);
+        PinStartModeCheck.IsCheckedChanged += (_, _) =>
+        {
+            if (PreviewCanvasPanel is not null)
+                PreviewCanvasPanel.Cursor = PinStartModeCheck.IsChecked == true
+                    ? new Cursor(StandardCursorType.Cross)
+                    : Cursor.Default;
+            if (PinStartModeCheck.IsChecked == true)
+                SetStatus("Pin Start ON — left-click anywhere on the preview image to set the exact Humanize starting point.");
+        };
+        PreviewCanvasPanel.PointerPressed += OnPreviewCanvasPointerPressed;
 
         ProcessButton.Click += (_, _) => ProcessCurrentImage(showErrors: true);
         BeginButton.Click += (_, _) => BeginDrawing();
@@ -1183,6 +1196,7 @@ public partial class MainWindow : Window
 
     private void ApplyLoadedBitmap(SKBitmap decoded, string label)
     {
+        _humanizeStartPinNorm = null;
         ClearProcessedData();
         _rawBitmap?.Dispose();
         _resizedBitmap?.Dispose();
@@ -1208,6 +1222,7 @@ public partial class MainWindow : Window
 
     private void ClearImage()
     {
+        _humanizeStartPinNorm = null;
         ClearProcessedData();
         _resizedBitmap?.Dispose();
         _resizedBitmap = null;
@@ -1218,6 +1233,67 @@ public partial class MainWindow : Window
         PreviewImageControl.Source = null;
         EmptyHintPanel.IsVisible = true;
         SetStatus("Image cleared.");
+    }
+
+    private void ClearStartPin(bool announce)
+    {
+        bool hadPin = _humanizeStartPinNorm.HasValue;
+        _humanizeStartPinNorm = null;
+        if (_resizedBitmap is not null && (_monoProcessedBitmap is not null || _autoColorResult is not null))
+            ProcessCurrentImage(showErrors: false);
+        if (announce)
+            SetStatus(hadPin
+                ? "Cleared start pin — using automatic Head/Focal mass detection."
+                : "Already using automatic Head/Focal mass detection.");
+    }
+
+    private void OnPreviewCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_resizedBitmap is null || PreviewImageControl is null) return;
+        var props = e.GetCurrentPoint(PreviewImageControl).Properties;
+        bool pinMode = PinStartModeCheck.IsChecked == true;
+        bool ctrlHeld = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+
+        if (props.IsRightButtonPressed && pinMode && _humanizeStartPinNorm.HasValue)
+        {
+            e.Handled = true;
+            ClearStartPin(announce: true);
+            return;
+        }
+
+        if (!props.IsLeftButtonPressed || (!pinMode && !ctrlHeld))
+            return;
+
+        // Ignore clicks on the floating overlay buttons/checkboxes in the top-right corner
+        if (e.Source is Control srcCtrl && (srcCtrl is CheckBox || srcCtrl is Button || srcCtrl.FindAncestorOfType<CheckBox>() is not null || srcCtrl.FindAncestorOfType<Button>() is not null))
+            return;
+
+        double boundsW = PreviewImageControl.Bounds.Width;
+        double boundsH = PreviewImageControl.Bounds.Height;
+        if (boundsW <= 1.0 || boundsH <= 1.0) return;
+
+        double imgW = _resizedBitmap.Width;
+        double imgH = _resizedBitmap.Height;
+        double scale = Math.Min(boundsW / imgW, boundsH / imgH);
+        double drawW = imgW * scale;
+        double drawH = imgH * scale;
+        double offsetX = (boundsW - drawW) * 0.5;
+        double offsetY = (boundsH - drawH) * 0.5;
+
+        var pos = e.GetPosition(PreviewImageControl);
+        if (pos.X < offsetX - 4 || pos.X > offsetX + drawW + 4 || pos.Y < offsetY - 4 || pos.Y > offsetY + drawH + 4)
+            return;
+
+        float normX = (float)Math.Clamp((pos.X - offsetX) / Math.Max(1.0, drawW), 0.0, 1.0);
+        float normY = (float)Math.Clamp((pos.Y - offsetY) / Math.Max(1.0, drawH), 0.0, 1.0);
+        _humanizeStartPinNorm = new Vector2(normX, normY);
+        e.Handled = true;
+
+        int pxX = (int)MathF.Round(normX * Math.Max(1, _resizedBitmap.Width - 1));
+        int pxY = (int)MathF.Round(normY * Math.Max(1, _resizedBitmap.Height - 1));
+        if (_drawMode == DrawMode.Humanize)
+            ProcessCurrentImage(showErrors: false);
+        SetStatus($"Pinned start point @ ({pxX}, {pxY}) — Humanize will start here! Click 'Auto Start' to reset.");
     }
 
     private async Task SaveProcessedImageAsync()
@@ -1815,6 +1891,7 @@ public partial class MainWindow : Window
             HumanizeHatchDensity = hatchDensity,
             HumanizeUndoRealismPct = undoRealismPct,
             HumanizeGesturePass = HumanizeGesturePassCheck.IsChecked == true,
+            HumanizeStartAnchorNormalized = _humanizeStartPinNorm,
             BwTwoTonePencil = BwTwoTonePencilCheck.IsChecked == true,
             AutoBrushSizeEnabled = AutoBrushSizeCheck.IsChecked == true,
             AutoTransparencyEnabled = AutoTransparencyCheck.IsChecked == true,
@@ -1981,7 +2058,12 @@ public partial class MainWindow : Window
                         var csi = CsiCurveFitter.FitCsiStrokes(rawChains, strength, jScale, maxStrokeLengthPx: 450, rng: planRng);
                         var layerPlan = ArtistChoreographer.ChoreographStrokes(
                             csi, layer.MaskBitmap.Width, layer.MaskBitmap.Height, strength,
-                            includeGesturePass: drawSettings.HumanizeGesturePass, rng: planRng);
+                            includeGesturePass: drawSettings.HumanizeGesturePass, rng: planRng,
+                            connectedFormOrder: true,
+                            manualStartAnchorPx: _humanizeStartPinNorm.HasValue
+                                ? new Vector2(_humanizeStartPinNorm.Value.X * Math.Max(1, layer.MaskBitmap.Width - 1),
+                                              _humanizeStartPinNorm.Value.Y * Math.Max(1, layer.MaskBitmap.Height - 1))
+                                : null);
                         if (drawSettings.FreeDrawBypass)
                             layerPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(layerPlan);
 
@@ -2007,13 +2089,18 @@ public partial class MainWindow : Window
                     totalStrokes = previewPlan.Count;
                 }
 
+                Vector2? colorPinPx = _humanizeStartPinNorm.HasValue
+                    ? new Vector2(_humanizeStartPinNorm.Value.X * Math.Max(1, _resizedBitmap.Width - 1),
+                                  _humanizeStartPinNorm.Value.Y * Math.Max(1, _resizedBitmap.Height - 1))
+                    : null;
                 _humanizePreviewBitmap?.Dispose();
                 _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(
                     _resizedBitmap.Width,
                     _resizedBitmap.Height,
                     previewPlan,
                     paperMode: PreviewPaperCheck.IsChecked == true,
-                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null);
+                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null,
+                    startPinPx: colorPinPx);
                 UpdateDisplayedBitmap(_humanizePreviewBitmap);
 
                 var totalEta = StrokeEngine.EstimateDrawDuration(previewPlan, drawSettings, ColorLayers.Count);
@@ -2091,13 +2178,18 @@ public partial class MainWindow : Window
                 if (drawSettings.FreeDrawBypass)
                     monoPlan = StrokeEngine.EnforceFreeDrawMaxHumanStrokeLength(monoPlan);
 
+                Vector2? monoPinPx = _humanizeStartPinNorm.HasValue
+                    ? new Vector2(_humanizeStartPinNorm.Value.X * Math.Max(1, _resizedBitmap.Width - 1),
+                                  _humanizeStartPinNorm.Value.Y * Math.Max(1, _resizedBitmap.Height - 1))
+                    : null;
                 _humanizePreviewBitmap?.Dispose();
                 _humanizePreviewBitmap = StrokeEngine.RenderHumanPlanPreview(
                     _resizedBitmap.Width,
                     _resizedBitmap.Height,
                     monoPlan,
                     paperMode: PreviewPaperCheck.IsChecked == true,
-                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null);
+                    originalGhost: PreviewGhostCheck.IsChecked == true ? _resizedBitmap : null,
+                    startPinPx: monoPinPx);
                 UpdateDisplayedBitmap(_humanizePreviewBitmap);
 
                 string humanEta = StrokeEngine.FormatDuration(

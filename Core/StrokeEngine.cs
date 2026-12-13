@@ -37,6 +37,7 @@ public class DrawSettings
     public int HumanizeHatchDensity { get; set; } = 3;
     public int HumanizeUndoRealismPct { get; set; } = 0;
     public bool HumanizeGesturePass { get; set; } = false;
+    public Vector2? HumanizeStartAnchorNormalized { get; set; }
     public bool BwTwoTonePencil { get; set; } = false;
 
     // v2.4.0 Auto Brush Thickness (Size) & Auto Transparency (Opacity)
@@ -1057,12 +1058,22 @@ public static class StrokeEngine
         return bmp;
     }
 
+    private static Vector2? ResolveManualStartAnchorPx(DrawSettings? settings, int width, int height)
+    {
+        if (settings?.HumanizeStartAnchorNormalized is not Vector2 norm || width <= 0 || height <= 0)
+            return null;
+        return new Vector2(
+            Math.Clamp(norm.X, 0f, 1f) * Math.Max(1, width - 1),
+            Math.Clamp(norm.Y, 0f, 1f) * Math.Max(1, height - 1));
+    }
+
     public static SKBitmap RenderHumanPlanPreview(
         int width,
         int height,
         IReadOnlyList<HumanStroke> strokes,
         bool paperMode = false,
-        SKBitmap? originalGhost = null)
+        SKBitmap? originalGhost = null,
+        Vector2? startPinPx = null)
     {
         int w = Math.Max(1, width);
         int h = Math.Max(1, height);
@@ -1083,70 +1094,157 @@ public static class StrokeEngine
             canvas.DrawBitmap(originalGhost, new SKRect(0, 0, w, h), ghostPaint);
         }
 
-        if (strokes is null || strokes.Count == 0)
-            return bmp;
-
-        using var paint = new SKPaint
+        if (strokes is not null && strokes.Count > 0)
         {
-            Style = SKPaintStyle.Stroke,
-            IsAntialias = true,
-            StrokeCap = SKStrokeCap.Round,
-            StrokeJoin = SKStrokeJoin.Round
-        };
-
-        for (int s = 0; s < strokes.Count; s++)
-        {
-            var hs = strokes[s];
-            if (hs?.Points is null || hs.Points.Count == 0) continue;
-
-            if (paperMode)
+            using var paint = new SKPaint
             {
-                bool isFaint = hs.Tier is StrokeTier.Gesture or StrokeTier.CrossHatch
-                               || (hs.TargetTransparencyPct.HasValue && hs.TargetTransparencyPct.Value >= 40);
-                paint.Color = isFaint
-                    ? new SKColor(0x6B, 0x72, 0x80, 0xB8)
-                    : new SKColor(0x18, 0x18, 0x1B, 0xFF);
-                paint.StrokeWidth = hs.Tier switch
+                Style = SKPaintStyle.Stroke,
+                IsAntialias = true,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeJoin = SKStrokeJoin.Round
+            };
+
+            for (int s = 0; s < strokes.Count; s++)
+            {
+                var hs = strokes[s];
+                if (hs?.Points is null || hs.Points.Count == 0) continue;
+
+                if (paperMode)
                 {
-                    StrokeTier.Gesture => 1.0f,
-                    StrokeTier.MacroStructure => 1.65f,
-                    StrokeTier.SecondaryRegion => 1.25f,
-                    StrokeTier.MicroDetail => 1.05f,
-                    StrokeTier.MarkerFill => 1.55f,
-                    StrokeTier.CrossHatch => 1.0f,
-                    _ => 1.2f
-                };
-            }
-            else
-            {
-                (paint.Color, paint.StrokeWidth) = hs.Tier switch
+                    bool isFaint = hs.Tier is StrokeTier.Gesture or StrokeTier.CrossHatch
+                                   || (hs.TargetTransparencyPct.HasValue && hs.TargetTransparencyPct.Value >= 40);
+                    paint.Color = isFaint
+                        ? new SKColor(0x6B, 0x72, 0x80, 0xB8)
+                        : new SKColor(0x18, 0x18, 0x1B, 0xFF);
+                    paint.StrokeWidth = hs.Tier switch
+                    {
+                        StrokeTier.Gesture => 1.0f,
+                        StrokeTier.MacroStructure => 1.65f,
+                        StrokeTier.SecondaryRegion => 1.25f,
+                        StrokeTier.MicroDetail => 1.05f,
+                        StrokeTier.MarkerFill => 1.55f,
+                        StrokeTier.CrossHatch => 1.0f,
+                        _ => 1.2f
+                    };
+                }
+                else
                 {
-                    StrokeTier.Gesture => (new SKColor(0x64, 0x74, 0x8B, 0x8C), 1.0f),
-                    StrokeTier.MacroStructure => (new SKColor(0x22, 0xD3, 0xEE, 0xFF), 1.8f),
-                    StrokeTier.SecondaryRegion => (new SKColor(0x60, 0xA5, 0xFA, 0xF0), 1.3f),
-                    StrokeTier.MicroDetail => (new SKColor(0xFB, 0xBF, 0x24, 0xF5), 1.1f),
-                    StrokeTier.MarkerFill => (new SKColor(0x10, 0xB9, 0x81, 0xB8), 1.6f),
-                    StrokeTier.CrossHatch => (new SKColor(0xA8, 0x55, 0xF7, 0xBE), 1.0f),
-                    _ => (new SKColor(0xE4, 0xE4, 0xE7, 0xFF), 1.2f)
-                };
-            }
+                    (paint.Color, paint.StrokeWidth) = hs.Tier switch
+                    {
+                        StrokeTier.Gesture => (new SKColor(0x64, 0x74, 0x8B, 0x8C), 1.0f),
+                        StrokeTier.MacroStructure => (new SKColor(0x22, 0xD3, 0xEE, 0xFF), 1.8f),
+                        StrokeTier.SecondaryRegion => (new SKColor(0x60, 0xA5, 0xFA, 0xF0), 1.3f),
+                        StrokeTier.MicroDetail => (new SKColor(0xFB, 0xBF, 0x24, 0xF5), 1.1f),
+                        StrokeTier.MarkerFill => (new SKColor(0x10, 0xB9, 0x81, 0xB8), 1.6f),
+                        StrokeTier.CrossHatch => (new SKColor(0xA8, 0x55, 0xF7, 0xBE), 1.0f),
+                        _ => (new SKColor(0xE4, 0xE4, 0xE7, 0xFF), 1.2f)
+                    };
+                }
 
-            var pts = hs.Points;
-            if (pts.Count == 1)
-            {
-                canvas.DrawPoint(pts[0].X, pts[0].Y, paint);
-            }
-            else
-            {
-                using var path = new SKPath();
-                path.MoveTo(pts[0].X, pts[0].Y);
-                for (int i = 1; i < pts.Count; i++)
-                    path.LineTo(pts[i].X, pts[i].Y);
-                canvas.DrawPath(path, paint);
+                var pts = hs.Points;
+                if (pts.Count == 1)
+                {
+                    canvas.DrawPoint(pts[0].X, pts[0].Y, paint);
+                }
+                else
+                {
+                    using var path = new SKPath();
+                    path.MoveTo(pts[0].X, pts[0].Y);
+                    for (int i = 1; i < pts.Count; i++)
+                        path.LineTo(pts[i].X, pts[i].Y);
+                    canvas.DrawPath(path, paint);
+                }
             }
         }
 
+        if (startPinPx.HasValue)
+        {
+            DrawStartPinOverlay(canvas, w, h, startPinPx.Value, paperMode);
+        }
+
         return bmp;
+    }
+
+    private static void DrawStartPinOverlay(SKCanvas canvas, int width, int height, Vector2 pin, bool paperMode)
+    {
+        float px = Math.Clamp(pin.X, 4f, Math.Max(4f, width - 5f));
+        float py = Math.Clamp(pin.Y, 4f, Math.Max(4f, height - 5f));
+        float scale = Math.Clamp(Math.Min(width, height) / 300f, 0.85f, 2.2f);
+        float radius = 7.5f * scale;
+        float arm = 12f * scale;
+
+        using var haloPaint = new SKPaint
+        {
+            Color = paperMode ? new SKColor(0xFF, 0xFF, 0xFF, 0xE0) : new SKColor(0x09, 0x09, 0x0B, 0xE0),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 3.6f * scale,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round
+        };
+        using var pinPaint = new SKPaint
+        {
+            Color = new SKColor(0x3B, 0x82, 0xF6, 0xFF),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 2.0f * scale,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round
+        };
+        using var dotPaint = new SKPaint
+        {
+            Color = new SKColor(0x25, 0x63, 0xEB, 0xFF),
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true
+        };
+
+        // Crosshair halo + cobalt-blue ring & cross
+        canvas.DrawCircle(px, py, radius, haloPaint);
+        canvas.DrawLine(px - arm, py, px - radius * 0.45f, py, haloPaint);
+        canvas.DrawLine(px + radius * 0.45f, py, px + arm, py, haloPaint);
+        canvas.DrawLine(px, py - arm, px, py - radius * 0.45f, haloPaint);
+        canvas.DrawLine(px, py + radius * 0.45f, px, py + arm, haloPaint);
+
+        canvas.DrawCircle(px, py, radius, pinPaint);
+        canvas.DrawLine(px - arm, py, px - radius * 0.45f, py, pinPaint);
+        canvas.DrawLine(px + radius * 0.45f, py, px + arm, py, pinPaint);
+        canvas.DrawLine(px, py - arm, px, py - radius * 0.45f, pinPaint);
+        canvas.DrawLine(px, py + radius * 0.45f, px, py + arm, pinPaint);
+        canvas.DrawCircle(px, py, 2.2f * scale, dotPaint);
+
+        // Compact "Start" badge pill beside crosshair
+        float fontSize = 10.5f * scale;
+        using var textPaint = new SKPaint
+        {
+            Color = SKColors.White,
+            TextSize = fontSize,
+            IsAntialias = true,
+            FakeBoldText = true
+        };
+        float textW = textPaint.MeasureText("Start");
+        float padX = 5f * scale;
+        float pillW = textW + padX * 2f;
+        float pillH = fontSize + 6f * scale;
+        float pillX = px + arm + 4f * scale;
+        if (pillX + pillW > width - 3f)
+            pillX = Math.Max(3f, px - arm - pillW - 4f * scale);
+        float pillY = Math.Clamp(py - pillH * 0.5f, 3f, Math.Max(3f, height - pillH - 3f));
+
+        using var pillBg = new SKPaint
+        {
+            Color = new SKColor(0x1D, 0x4E, 0xD8, 0xEB),
+            Style = SKPaintStyle.Fill,
+            IsAntialias = true
+        };
+        using var pillBorder = new SKPaint
+        {
+            Color = new SKColor(0x93, 0xC5, 0xFD, 0xFF),
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.0f * scale,
+            IsAntialias = true
+        };
+        var pillRect = new SKRect(pillX, pillY, pillX + pillW, pillY + pillH);
+        canvas.DrawRoundRect(pillRect, 4f * scale, 4f * scale, pillBg);
+        canvas.DrawRoundRect(pillRect, 4f * scale, 4f * scale, pillBorder);
+        canvas.DrawText("Start", pillX + padX, pillY + pillH - 4f * scale, textPaint);
     }
 
     private static List<List<Vector2>> ExtractHumanizeRawChains(
@@ -1590,7 +1688,8 @@ public static class StrokeEngine
             humanizeStrength: strength,
             includeGesturePass: includeGesturePass,
             rng: rand,
-            connectedFormOrder: true);
+            connectedFormOrder: true,
+            manualStartAnchorPx: ResolveManualStartAnchorPx(settings, width, height));
 
         int maxClusterId = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
 
@@ -1748,7 +1847,8 @@ public static class StrokeEngine
             humanizeStrength: strength,
             includeGesturePass: settings.HumanizeGesturePass,
             rng: rand,
-            connectedFormOrder: true);
+            connectedFormOrder: true,
+            manualStartAnchorPx: ResolveManualStartAnchorPx(settings, maskBitmap.Width, maskBitmap.Height));
 
         int maxStylizedCluster = plan.Count > 0 ? plan.Max(s => s.RegionClusterId) : 0;
 
@@ -1773,7 +1873,15 @@ public static class StrokeEngine
             byte[,] mask = ScanMask(maskBitmap, isColorMask: false);
             var fallback = GenerateDfsStrokes(mask, minChunkPixels: 1, edgeOnly: false, smartStitch: settings.SmartStitchStrokes, maxStitchGapPx: Math.Clamp(settings.MaxStitchGapPx, 0, 4));
             var fbFitted = FitBoundaryChainsHighFidelity(fallback, mask, strength, jitterScale, rand, StrokeTier.SecondaryRegion);
-            plan = ArtistChoreographer.ChoreographStrokes(fbFitted, maskBitmap.Width, maskBitmap.Height, strength, includeGesturePass: false, rng: rand, connectedFormOrder: true);
+            plan = ArtistChoreographer.ChoreographStrokes(
+                fbFitted,
+                maskBitmap.Width,
+                maskBitmap.Height,
+                strength,
+                includeGesturePass: false,
+                rng: rand,
+                connectedFormOrder: true,
+                manualStartAnchorPx: ResolveManualStartAnchorPx(settings, maskBitmap.Width, maskBitmap.Height));
         }
 
         BrushToolHelper.AssignBrushTargets(plan, settings);
@@ -1862,7 +1970,8 @@ public static class StrokeEngine
                 humanizeStrength: strength,
                 includeGesturePass: settings.HumanizeGesturePass,
                 rng: rand,
-                connectedFormOrder: true);
+                connectedFormOrder: true,
+                manualStartAnchorPx: ResolveManualStartAnchorPx(settings, canvasW, canvasH));
 
             for (int i = 0; i < lineart.Count; i++)
                 lineart[i].TargetLayerIndex = inkLayerIdx;
@@ -1920,7 +2029,15 @@ public static class StrokeEngine
                 ? ExtractHumanizeRawChains(sourceBitmap, settings, minContourLen)
                 : new List<List<Vector2>>();
             var fittedLineart = CsiCurveFitter.FitCsiStrokes(rawLineChains, strength, jitterScale, maxStrokeLengthPx: 450, rng: rand, highFidelity: true, splitAtCorners: false);
-            lineart = ArtistChoreographer.ChoreographStrokes(fittedLineart, canvasW, canvasH, strength, includeGesturePass: settings.HumanizeGesturePass, rng: rand, connectedFormOrder: true);
+            lineart = ArtistChoreographer.ChoreographStrokes(
+                fittedLineart,
+                canvasW,
+                canvasH,
+                strength,
+                includeGesturePass: settings.HumanizeGesturePass,
+                rng: rand,
+                connectedFormOrder: true,
+                manualStartAnchorPx: ResolveManualStartAnchorPx(settings, canvasW, canvasH));
         }
 
         BrushToolHelper.AssignBrushTargets(lineart, settings);
@@ -3258,7 +3375,8 @@ public static class StrokeEngine
                         strength,
                         includeGesturePass: settings.HumanizeGesturePass,
                         rng: rng,
-                        connectedFormOrder: true);
+                        connectedFormOrder: true,
+                        manualStartAnchorPx: ResolveManualStartAnchorPx(settings, maskBitmap.Width, maskBitmap.Height));
                     BrushToolHelper.AssignBrushTargets(humanPlan, settings);
                     CoalesceZoneBrushTargets(humanPlan, settings);
                 }

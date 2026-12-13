@@ -14,7 +14,8 @@ public static class ArtistChoreographer
         double humanizeStrength = 0.5,
         bool includeGesturePass = false,
         Random? rng = null,
-        bool connectedFormOrder = false)
+        bool connectedFormOrder = false,
+        Vector2? manualStartAnchorPx = null)
     {
         if (strokes is null || strokes.Count == 0)
             return new List<HumanStroke>();
@@ -114,7 +115,8 @@ public static class ArtistChoreographer
                 canvasHeight,
                 s,
                 includeGesturePass,
-                rand);
+                rand,
+                manualStartAnchorPx);
         }
 
         // 2. Strict 3-Tier Partition:
@@ -226,12 +228,13 @@ public static class ArtistChoreographer
         int canvasHeight,
         double s,
         bool includeGesturePass,
-        Random rand)
+        Random rand,
+        Vector2? manualStartAnchorPx = null)
     {
         int n = items.Count;
         float fgWidth = MathF.Max(1f, fgMaxX - fgMinX);
         float fgHeight = MathF.Max(1f, fgMaxY - fgMinY);
-        Vector2 focalTarget = new((fgMinX + fgMaxX) * 0.5f, fgMinY + 0.22f * fgHeight);
+        float fgDiag = MathF.Max(1f, MathF.Sqrt(fgWidth * fgWidth + fgHeight * fgHeight));
 
         // Pre-sample up to 8 representative points per stroke for fast proximity & zone adjacency
         var samples = new Vector2[n][];
@@ -282,8 +285,9 @@ public static class ArtistChoreographer
             }
         }
 
-        // Group into connected components
+        // Group into connected components and track component arc-length mass
         var compMap = new Dictionary<int, List<int>>();
+        var compTotalLen = new Dictionary<int, float>();
         for (int i = 0; i < n; i++)
         {
             int root = Find(i);
@@ -291,14 +295,30 @@ public static class ArtistChoreographer
             {
                 list = new List<int>();
                 compMap[root] = list;
+                compTotalLen[root] = 0f;
             }
             list.Add(i);
+            compTotalLen[root] += MathF.Max(1f, items[i].ArcLength);
+        }
+
+        int largestCompRoot = -1;
+        float maxCompLen = 1f;
+        foreach (var kv in compTotalLen)
+        {
+            if (kv.Value > maxCompLen || largestCompRoot < 0)
+            {
+                maxCompLen = MathF.Max(1f, kv.Value);
+                largestCompRoot = kv.Key;
+            }
         }
 
         // Split huge connected masses (> 18 strokes or bbox span > 110 px) into cohesive ~90x90 px anatomical sub-zones
         var zones = new List<List<int>>(compMap.Count * 2);
-        foreach (var comp in compMap.Values)
+        var zoneCompIds = new List<int>(compMap.Count * 2);
+        foreach (var kv in compMap)
         {
+            int compRoot = kv.Key;
+            var comp = kv.Value;
             float cMinX = float.MaxValue, cMinY = float.MaxValue;
             float cMaxX = float.MinValue, cMaxY = float.MinValue;
             for (int k = 0; k < comp.Count; k++)
@@ -330,12 +350,16 @@ public static class ArtistChoreographer
                 for (int c = 0; c < k; c++)
                 {
                     if (subLists[c].Count > 0)
+                    {
                         zones.Add(subLists[c]);
+                        zoneCompIds.Add(compRoot);
+                    }
                 }
             }
             else
             {
                 zones.Add(comp);
+                zoneCompIds.Add(compRoot);
             }
         }
 
@@ -343,50 +367,214 @@ public static class ArtistChoreographer
         var zoneCenters = new Vector2[zoneCount];
         var zoneSamples = new List<Vector2>[zoneCount];
         var zoneTotalLen = new float[zoneCount];
+        var zoneBboxSpans = new float[zoneCount];
 
         for (int z = 0; z < zoneCount; z++)
         {
             var zList = zones[z];
             Vector2 cSum = Vector2.Zero;
             float lenSum = 0f;
+            float zMinX = float.MaxValue, zMinY = float.MaxValue;
+            float zMaxX = float.MinValue, zMaxY = float.MinValue;
             var zPts = new List<Vector2>(zList.Count * 4);
             for (int i = 0; i < zList.Count; i++)
             {
                 int idx = zList[i];
                 cSum += centroids[idx];
                 lenSum += items[idx].ArcLength;
+                if (bMins[idx].X < zMinX) zMinX = bMins[idx].X;
+                if (bMins[idx].Y < zMinY) zMinY = bMins[idx].Y;
+                if (bMaxs[idx].X > zMaxX) zMaxX = bMaxs[idx].X;
+                if (bMaxs[idx].Y > zMaxY) zMaxY = bMaxs[idx].Y;
+
                 var sp = samples[idx];
-                // Keep up to 4 points per stroke in zone sample cloud for fast inter-zone distance
                 int step = Math.Max(1, sp.Length / 4);
                 for (int p = 0; p < sp.Length; p += step)
                     zPts.Add(sp[p]);
             }
             zoneCenters[z] = cSum / zList.Count;
             zoneTotalLen[z] = lenSum;
+            zoneBboxSpans[z] = MathF.Max(1f, Vector2.Distance(new Vector2(zMinX, zMinY), new Vector2(zMaxX, zMaxY)));
             zoneSamples[z] = zPts;
         }
 
-        // 2. Upper-Center Focal Starting Anchor:
-        //    Pick the zone closest to (fgCenterX, fgMinY + 0.22 * fgHeight), favoring structural mass over tiny dust.
-        float maxZoneLen = 1f;
-        for (int z = 0; z < zoneCount; z++)
-            if (zoneTotalLen[z] > maxZoneLen) maxZoneLen = zoneTotalLen[z];
+        // 2. Coarse 24x24 Stroke-Density & Detail Grid for Automatic Dense Focal Mass / Head-First Anchor
+        const int gridN = 24;
+        var inkGrid = new float[gridN, gridN];
+        var mainCompInkGrid = new float[gridN, gridN];
+        var detailGrid = new float[gridN, gridN];
+        var cellStamp = new int[gridN, gridN];
+
+        int ToGridX(float x) => Math.Clamp((int)((x - fgMinX) / fgWidth * (gridN - 1)), 0, gridN - 1);
+        int ToGridY(float y) => Math.Clamp((int)((y - fgMinY) / fgHeight * (gridN - 1)), 0, gridN - 1);
+
+        for (int i = 0; i < n; i++)
+        {
+            var pts = items[i].Points;
+            if (pts.Count == 0) continue;
+            bool inLargest = Find(i) == largestCompRoot;
+            int stamp = i + 1;
+
+            int gx0 = ToGridX(pts[0].X);
+            int gy0 = ToGridY(pts[0].Y);
+            if (pts.Count == 1)
+            {
+                inkGrid[gx0, gy0] += 1f;
+                if (inLargest) mainCompInkGrid[gx0, gy0] += 1f;
+                if (cellStamp[gx0, gy0] != stamp)
+                {
+                    cellStamp[gx0, gy0] = stamp;
+                    detailGrid[gx0, gy0] += 2.5f;
+                }
+                continue;
+            }
+
+            for (int p = 0; p < pts.Count; p++)
+            {
+                int gx = ToGridX(pts[p].X);
+                int gy = ToGridY(pts[p].Y);
+                float seg = p > 0 ? Vector2.Distance(pts[p - 1], pts[p]) : 0.5f;
+                inkGrid[gx, gy] += seg;
+                if (inLargest) mainCompInkGrid[gx, gy] += seg;
+
+                if (cellStamp[gx, gy] != stamp)
+                {
+                    cellStamp[gx, gy] = stamp;
+                    detailGrid[gx, gy] += 2.5f;
+                }
+
+                if (p > 0 && p < pts.Count - 1)
+                {
+                    Vector2 v1 = pts[p] - pts[p - 1];
+                    Vector2 v2 = pts[p + 1] - pts[p];
+                    float l1 = v1.Length();
+                    float l2 = v2.Length();
+                    if (l1 > 1e-4f && l2 > 1e-4f)
+                    {
+                        float dot = Math.Clamp(Vector2.Dot(v1 / l1, v2 / l2), -1f, 1f);
+                        float turn = (1f - dot) * 0.5f;
+                        detailGrid[gx, gy] += turn * 1.5f;
+                    }
+                }
+            }
+        }
+
+        var smoothInk = SmoothGrid3x3(inkGrid, gridN);
+        var smoothMainInk = SmoothGrid3x3(mainCompInkGrid, gridN);
+        var smoothDetail = SmoothGrid3x3(detailGrid, gridN);
+
+        // Compute weighted center of mass & vertical spread from the largest connected figure's smoothed ink
+        double sumW = 0.0, sumWX = 0.0, sumWY = 0.0;
+        for (int gy = 0; gy < gridN; gy++)
+        for (int gx = 0; gx < gridN; gx++)
+        {
+            float w = smoothMainInk[gx, gy];
+            if (w <= 1e-5f) continue;
+            float cx = fgMinX + (gx + 0.5f) / gridN * fgWidth;
+            float cy = fgMinY + (gy + 0.5f) / gridN * fgHeight;
+            sumW += w;
+            sumWX += w * cx;
+            sumWY += w * cy;
+        }
+
+        float massCenterX = sumW > 1e-5 ? (float)(sumWX / sumW) : (fgMinX + fgMaxX) * 0.5f;
+        float massCenterY = sumW > 1e-5 ? (float)(sumWY / sumW) : (fgMinY + fgMaxY) * 0.5f;
+
+        double sumVarY = 0.0;
+        if (sumW > 1e-5)
+        {
+            for (int gy = 0; gy < gridN; gy++)
+            for (int gx = 0; gx < gridN; gx++)
+            {
+                float w = smoothMainInk[gx, gy];
+                if (w <= 1e-5f) continue;
+                float cy = fgMinY + (gy + 0.5f) / gridN * fgHeight;
+                double dy = cy - massCenterY;
+                sumVarY += w * dy * dy;
+            }
+        }
+        float massStdY = sumW > 1e-5 ? MathF.Sqrt((float)(sumVarY / sumW)) : fgHeight * 0.25f;
+        Vector2 massCenter = new(massCenterX, massCenterY);
+        Vector2 headTarget = new(massCenterX, massCenterY - 0.22f * MathF.Max(fgHeight * 0.12f, massStdY));
 
         int firstZone = 0;
-        float bestFocalScore = float.MaxValue;
-        for (int z = 0; z < zoneCount; z++)
+        Vector2 focalTarget;
+
+        if (manualStartAnchorPx.HasValue)
         {
-            Vector2 ctr = zoneCenters[z];
-            float dy = MathF.Abs(ctr.Y - focalTarget.Y);
-            float dx = MathF.Abs(ctr.X - focalTarget.X);
-            float focalDist = MathF.Sqrt(dx * dx * 0.75f + dy * dy);
-            float massBonus = (zoneTotalLen[z] / maxZoneLen) * MathF.Min(35f, fgHeight * 0.18f);
-            float score = focalDist - massBonus;
-            if (score < bestFocalScore)
+            // Explicit user 1-click Start Point Pin: strictly select the closest zone to the pinned point
+            Vector2 pin = manualStartAnchorPx.Value;
+            var pinCloud = new List<Vector2>(1) { pin };
+            float bestPinDistSq = float.MaxValue;
+            float bestCenterDistSq = float.MaxValue;
+            for (int z = 0; z < zoneCount; z++)
             {
-                bestFocalScore = score;
-                firstZone = z;
+                float dSq = MinCloudDistanceSq(pinCloud, zoneSamples[z]);
+                float cSq = Vector2.DistanceSquared(pin, zoneCenters[z]);
+                if (dSq < bestPinDistSq - 0.5f || (MathF.Abs(dSq - bestPinDistSq) <= 0.5f && cSq < bestCenterDistSq))
+                {
+                    bestPinDistSq = dSq;
+                    bestCenterDistSq = cSq;
+                    firstZone = z;
+                }
             }
+            focalTarget = pin;
+        }
+        else
+        {
+            // Automatic Dense Focal Mass / Head-First Anchor scoring
+            var zoneInk = new float[zoneCount];
+            var zoneDetail = new float[zoneCount];
+            var zoneCompact = new float[zoneCount];
+            float maxZoneInk = 1e-4f, maxZoneDetail = 1e-4f, maxZoneCompact = 1e-4f;
+
+            for (int z = 0; z < zoneCount; z++)
+            {
+                var zList = zones[z];
+                float inkAcc = smoothInk[ToGridX(zoneCenters[z].X), ToGridY(zoneCenters[z].Y)];
+                float detAcc = smoothDetail[ToGridX(zoneCenters[z].X), ToGridY(zoneCenters[z].Y)];
+                for (int i = 0; i < zList.Count; i++)
+                {
+                    Vector2 c = centroids[zList[i]];
+                    int gx = ToGridX(c.X);
+                    int gy = ToGridY(c.Y);
+                    inkAcc += smoothInk[gx, gy];
+                    detAcc += smoothDetail[gx, gy];
+                }
+                float denom = zList.Count + 1f;
+                zoneInk[z] = inkAcc / denom;
+                zoneDetail[z] = detAcc / denom;
+                zoneCompact[z] = zList.Count / MathF.Max(18f, zoneBboxSpans[z]);
+
+                if (zoneInk[z] > maxZoneInk) maxZoneInk = zoneInk[z];
+                if (zoneDetail[z] > maxZoneDetail) maxZoneDetail = zoneDetail[z];
+                if (zoneCompact[z] > maxZoneCompact) maxZoneCompact = zoneCompact[z];
+            }
+
+            float bestAnchorScore = float.MinValue;
+            for (int z = 0; z < zoneCount; z++)
+            {
+                float normInk = zoneInk[z] / maxZoneInk;
+                float normDetail = zoneDetail[z] / maxZoneDetail;
+                float normCompact = zoneCompact[z] / maxZoneCompact;
+                float distToHead = Vector2.Distance(zoneCenters[z], headTarget) / fgDiag;
+                float headProx = MathF.Exp(-distToHead * distToHead * 4.5f);
+                float compBonus = compTotalLen[zoneCompIds[z]] / maxCompLen;
+
+                float score =
+                    0.34f * normDetail +
+                    0.22f * normInk +
+                    0.16f * normCompact +
+                    0.28f * headProx +
+                    0.22f * compBonus;
+
+                if (score > bestAnchorScore)
+                {
+                    bestAnchorScore = score;
+                    firstZone = z;
+                }
+            }
+            focalTarget = zoneCenters[firstZone];
         }
 
         // 3. Connected Outward Growth: always advance to the unvisited zone closest to already-drawn strokes
@@ -423,19 +611,17 @@ public static class ArtistChoreographer
             drawnCloud.AddRange(zoneSamples[bestZ]);
         }
 
-        var result = new List<HumanStroke>(n + 8);
+        var result = new List<HumanStroke>(n + 4);
 
-        // 5. Cohesive Gesture Opener anchored to upper-center focal zone & main foreground silhouette
+        // 5. Line-of-Action + Head-Zone Cohesive Gesture Opener (never drops random bottom twigs)
         if (includeGesturePass)
         {
             var gestureStrokes = SynthesizeCohesiveGesturePass(
                 items,
-                centroids,
                 zones,
-                zoneOrder,
-                focalTarget,
-                fgWidth,
-                fgHeight,
+                zoneCompIds,
+                firstZone,
+                massCenter,
                 s,
                 rand);
             for (int i = 0; i < gestureStrokes.Count; i++)
@@ -563,76 +749,171 @@ public static class ArtistChoreographer
         return result;
     }
 
+    private static float[,] SmoothGrid3x3(float[,] src, int size)
+    {
+        var dst = new float[size, size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float sum = 0f;
+            float wSum = 0f;
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                int ny = y + dy;
+                if (ny < 0 || ny >= size) continue;
+                int wy = dy == 0 ? 2 : 1;
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int nx = x + dx;
+                    if (nx < 0 || nx >= size) continue;
+                    int w = wy * (dx == 0 ? 2 : 1);
+                    sum += src[nx, ny] * w;
+                    wSum += w;
+                }
+            }
+            dst[x, y] = wSum > 0f ? sum / wSum : src[x, y];
+        }
+        return dst;
+    }
+
     private static List<HumanStroke> SynthesizeCohesiveGesturePass(
         List<HumanStroke> items,
-        Vector2[] centroids,
         List<List<int>> zones,
-        List<int> zoneOrder,
-        Vector2 focalTarget,
-        float fgWidth,
-        float fgHeight,
+        List<int> zoneCompIds,
+        int firstZone,
+        Vector2 massCenter,
         double strength,
         Random rand)
     {
-        float fgDiag = MathF.Max(1f, MathF.Sqrt(fgWidth * fgWidth + fgHeight * fgHeight));
-        float minGestureLen = MathF.Max(14f, fgDiag * 0.08f);
+        var gestures = new List<HumanStroke>(3);
+        if (zones.Count == 0 || firstZone < 0 || firstZone >= zones.Count)
+            return gestures;
 
-        // Collect strong structural strokes from the upper-center focal zone and main connected zones first
-        var scored = new List<(int idx, float score)>(items.Count);
-        int maxZonesToUse = Math.Max(1, Math.Min(zoneOrder.Count, 4));
-        var primaryIndices = new HashSet<int>();
-        for (int oi = 0; oi < maxZonesToUse; oi++)
+        int mainCompId = zoneCompIds[firstZone];
+        int? targetLayer = null;
+
+        // 1. Faint Head/Focal-Zone anchor arc (longest structural curve inside firstZone)
+        int bestHeadStrokeIdx = -1;
+        float bestHeadLen = -1f;
+        var headZone = zones[firstZone];
+        for (int i = 0; i < headZone.Count; i++)
         {
-            foreach (int idx in zones[zoneOrder[oi]])
-                primaryIndices.Add(idx);
-        }
-
-        for (int i = 0; i < items.Count; i++)
-        {
-            if (items[i].ArcLength < minGestureLen && items.Count > 4) continue;
-            float distFocal = Vector2.Distance(centroids[i], focalTarget) / fgDiag;
-            float primaryBonus = primaryIndices.Contains(i) ? 0.35f : 0f;
-            float score = items[i].ImportanceScore + primaryBonus - distFocal * 0.45f;
-            scored.Add((i, score));
-        }
-
-        if (scored.Count == 0)
-        {
-            for (int i = 0; i < items.Count; i++)
-                scored.Add((i, items[i].ArcLength));
-        }
-
-        scored.Sort((a, b) => b.score.CompareTo(a.score));
-        int targetCount = Math.Clamp(scored.Count, Math.Min(4, scored.Count), 8);
-
-        var selected = new List<HumanStroke>(targetCount);
-        for (int i = 0; i < targetCount; i++)
-        {
-            var src = items[scored[i].idx];
-            if (src.Points.Count < 2) continue;
-
-            float eps = Math.Clamp(src.ArcLength * 0.06f, 5.0f, 14.0f);
-            var simplified = CsiCurveFitter.RamerDouglasPeucker(src.Points, eps);
-            if (simplified.Count < 2) continue;
-
-            var smooth = CsiCurveFitter.FitCentripetalCatmullRom(simplified, uniformStepPx: 3.5f);
-            var loose = CsiCurveFitter.ApplyTierHandDrift(smooth, StrokeTier.Gesture, Math.Max(0.4, strength), jitterScale: 1.0, rng: rand, highFidelity: false);
-
-            selected.Add(new HumanStroke
+            int idx = headZone[i];
+            if (items[idx].Points.Count >= 2 && items[idx].ArcLength > bestHeadLen)
             {
-                Points = loose,
-                Tier = StrokeTier.Gesture,
-                RegionClusterId = 0,
-                ArcLength = HumanStrokeGeometry.ComputeArcLength(loose),
-                ImportanceScore = src.ImportanceScore,
-                AllowOvershoot = true,
-                SpeedMultiplier = 1.35,
-                TargetLayerIndex = src.TargetLayerIndex
-            });
+                bestHeadLen = items[idx].ArcLength;
+                bestHeadStrokeIdx = idx;
+            }
         }
 
-        // Order gesture arcs contiguously starting from upper-center focal anchor
-        return OrderClusterStrokes(selected, (int)MathF.Ceiling(fgWidth), (int)MathF.Ceiling(fgHeight), strength, rand, startFromFocal: true, previousCursor: null, focalAnchor: focalTarget);
+        if (bestHeadStrokeIdx >= 0)
+        {
+            var headSrc = items[bestHeadStrokeIdx];
+            targetLayer = headSrc.TargetLayerIndex;
+            float eps = Math.Clamp(headSrc.ArcLength * 0.08f, 3.5f, 12.0f);
+            var simp = CsiCurveFitter.RamerDouglasPeucker(headSrc.Points, eps);
+            if (simp.Count >= 2)
+            {
+                var smooth = CsiCurveFitter.FitCentripetalCatmullRom(simp, uniformStepPx: 3.5f);
+                var loose = CsiCurveFitter.ApplyTierHandDrift(smooth, StrokeTier.Gesture, Math.Max(0.35, strength), jitterScale: 1.0, rng: rand, highFidelity: false);
+                gestures.Add(new HumanStroke
+                {
+                    Points = loose,
+                    Tier = StrokeTier.Gesture,
+                    RegionClusterId = 0,
+                    ArcLength = HumanStrokeGeometry.ComputeArcLength(loose),
+                    ImportanceScore = headSrc.ImportanceScore,
+                    AllowOvershoot = true,
+                    SpeedMultiplier = 1.35,
+                    TargetLayerIndex = targetLayer
+                });
+            }
+        }
+
+        // 2. Sweeping Line-of-Action spine curve through the main connected mass (2D PCA principal axis + 6 longitudinal bins)
+        var mainPts = new List<Vector2>();
+        for (int z = 0; z < zones.Count; z++)
+        {
+            if (zoneCompIds[z] != mainCompId) continue;
+            var zList = zones[z];
+            for (int i = 0; i < zList.Count; i++)
+            {
+                var pts = items[zList[i]].Points;
+                int step = Math.Max(1, pts.Count / 12);
+                for (int p = 0; p < pts.Count; p += step)
+                    mainPts.Add(pts[p]);
+                if (pts.Count > 1)
+                    mainPts.Add(pts[^1]);
+            }
+        }
+
+        if (mainPts.Count >= 6)
+        {
+            double sxx = 0.0, syy = 0.0, sxy = 0.0;
+            for (int i = 0; i < mainPts.Count; i++)
+            {
+                double dx = mainPts[i].X - massCenter.X;
+                double dy = mainPts[i].Y - massCenter.Y;
+                sxx += dx * dx;
+                syy += dy * dy;
+                sxy += dx * dy;
+            }
+
+            double majorAngle = 0.5 * Math.Atan2(2.0 * sxy, sxx - syy);
+            Vector2 majorDir = new((float)Math.Cos(majorAngle), (float)Math.Sin(majorAngle));
+            // Orient Line-of-Action top-to-bottom (or left-to-right if nearly horizontal)
+            if (majorDir.Y < -0.05f || (MathF.Abs(majorDir.Y) <= 0.05f && majorDir.X < 0f))
+                majorDir = -majorDir;
+
+            float minProj = float.MaxValue, maxProj = float.MinValue;
+            for (int i = 0; i < mainPts.Count; i++)
+            {
+                float proj = Vector2.Dot(mainPts[i] - massCenter, majorDir);
+                if (proj < minProj) minProj = proj;
+                if (proj > maxProj) maxProj = proj;
+            }
+
+            float projSpan = maxProj - minProj;
+            if (projSpan >= 24f)
+            {
+                const int binCount = 6;
+                var binSum = new Vector2[binCount];
+                var binCountArr = new int[binCount];
+                for (int i = 0; i < mainPts.Count; i++)
+                {
+                    float proj = Vector2.Dot(mainPts[i] - massCenter, majorDir);
+                    int b = Math.Clamp((int)((proj - minProj) / projSpan * binCount), 0, binCount - 1);
+                    binSum[b] += mainPts[i];
+                    binCountArr[b]++;
+                }
+
+                var spineKnots = new List<Vector2>(binCount);
+                for (int b = 0; b < binCount; b++)
+                {
+                    if (binCountArr[b] > 0)
+                        spineKnots.Add(binSum[b] / binCountArr[b]);
+                }
+
+                if (spineKnots.Count >= 2)
+                {
+                    var smoothSpine = CsiCurveFitter.FitCentripetalCatmullRom(spineKnots, uniformStepPx: 3.5f);
+                    var looseSpine = CsiCurveFitter.ApplyTierHandDrift(smoothSpine, StrokeTier.Gesture, Math.Max(0.4, strength), jitterScale: 1.0, rng: rand, highFidelity: false);
+                    gestures.Add(new HumanStroke
+                    {
+                        Points = looseSpine,
+                        Tier = StrokeTier.Gesture,
+                        RegionClusterId = 0,
+                        ArcLength = HumanStrokeGeometry.ComputeArcLength(looseSpine),
+                        ImportanceScore = 1.0f,
+                        AllowOvershoot = true,
+                        SpeedMultiplier = 1.40,
+                        TargetLayerIndex = targetLayer
+                    });
+                }
+            }
+        }
+
+        return gestures;
     }
 
     private static Vector2[] SampleStrokePoints(List<Vector2> pts, int maxSamples)

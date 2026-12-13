@@ -11,6 +11,10 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
+- **Smart Head/Focal-First Auto Anchor & 1-Click Preview Start Pin (`v2.8`)**
+  - **24×24 Density + Detail Focal Detector:** Replaces blind top-percentage anchoring with a smoothed stroke-density & turning-energy grid + main-mass weighting, naturally starting on the **head/face/focal core** even on dynamic action poses with raised arms, weapons, or wings — and prioritizing the main foreground character before smaller background figures.
+  - **1-Click Preview Start Pin (`Pin Start` / `Ctrl+Click` + `Auto Start`):** Click directly on a character's face or any spot on the preview image to drop a cobalt **Start** crosshair pin and force Humanize Mode to grow outward contiguously from that exact spot (click **Auto Start** or right-click to return to auto detection).
+  - **Line-of-Action Gesture Opener:** When enabled, sketches a cohesive head-zone anchor + PCA **Line-of-Action** spine through the main figure instead of isolated floating twigs.
 - **Connected Form-by-Form Artist Choreography & 3×–5× Speedup (`v2.7`)**
   - **Upper-Center Focal Start & Contiguous Outward Growth:** Groups touching strokes into anatomical zones, anchors to the upper-center focal form (e.g., head/face/upper silhouette — never random bottom corners), and grows outward continuously zone-by-zone with local **Big → Small** ordering inside each zone.
   - **3×–5× Faster Continuous Sharp-Corner Sweeps & Single-Pass Thin Pencil Lines:** Breaks Catmull-Rom spline continuity at sharp corners (`> 35°`) for `0.000 px` vertex sharpness *without* lifting the pen, and traces thin 1–4 px pencil lines in a single centerline pass while keeping solid dark regions 100% filled (zero quality loss).
