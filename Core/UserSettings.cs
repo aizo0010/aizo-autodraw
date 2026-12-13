@@ -150,6 +150,7 @@ public class AppSettings
     public bool HumanizeContourFirst { get; set; } = true;
     public int HumanizeMinContourLength { get; set; } = 4;
     public bool HumanizeCannySketch { get; set; } = false;
+    public bool HumanizeOvershoot { get; set; } = true;
     public double HumanizeJitterScale { get; set; } = 1.0;
     public double HumanizeDelayScale { get; set; } = 1.0;
     public DrawAlgorithm Algorithm { get; set; } = DrawAlgorithm.DfsConnected;
@@ -192,6 +193,7 @@ public class AppSettings
         HumanizeContourFirst = HumanizeContourFirst,
         HumanizeMinContourLength = HumanizeMinContourLength,
         HumanizeCannySketch = HumanizeCannySketch,
+        HumanizeOvershoot = HumanizeOvershoot,
         HumanizeJitterScale = HumanizeJitterScale,
         HumanizeDelayScale = HumanizeDelayScale,
         Algorithm = Algorithm,

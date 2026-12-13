@@ -11,10 +11,15 @@ A modern Windows desktop mouse-automation auto-drawing application built with C#
 ## Features
 
 - **Modern Obsidian Dark UI & Built-In Interactive Help (`v1.5`)** — Draggable custom header, rounded workspace cards, cobalt-blue accents, live quantized image preview, dark pitch-obsidian tooltips on every button/slider/setting, and a **Live Instruction Bar** that explains any hovered control in plain English.
-- **Two Drawing Modes: Bot & Upgraded Contour-First Humanize (`v2.1`)**
-  - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision.
-  - **Humanize Mode:** Combines **outline-first contour sketching** (draws outer structural outlines before filling interior shading, filtering `< 4` pt dust), optional **pure-C# Auto-Canny Sketch Contours** (`5×5` Gaussian + median `sigma = 0.33` edge contours for B&W line-art), curved Bezier travel arcs, smooth hand wobble, and bell-curve/corner pacing.
-  - **Humanize Strength (`10%–100%`) & Fine-Tuning (`Min Len`, `Jitter`, `Pacing`):** Set `Jitter = 0.0` for crisp contour-following strokes or `1.0` for subtle organic hand drift; tune `Min Len` (`1–20`, default `4`) and `Pacing` (`0.5–2.0`) directly in the **General** tab when Humanize is active.
+- **Two Drawing Modes: Bot & Biomechanical Realistic Humanize (`v2.2`)**
+  - **Bot Mode:** Fast, deterministic strokes for maximum speed and mechanical precision (100% untouched).
+  - **Realistic Humanize Mode:** Models natural human hand biomechanics while staying fast (~1.25×–1.55× Bot):
+    - **Asymmetric Minimum-Jerk Hover & Fitts's Law Micro-Overshoot:** Smooth wrist-arc travel that accelerates briskly, decelerates gently into the target, and occasionally adds a tiny corrective submovement on long jumps (`Realistic overshoot & follow-through` toggle).
+    - **Staircase Fairing & Ornstein-Uhlenbeck Drift:** Smooths 1-px pixel-grid staircases around straight/diagonal segments while preserving crisp corners, layered with continuous low-frequency postural drift and 3-band inharmonic tremor anchored cleanly to exact stroke endpoints.
+    - **Two-Thirds Power Law Anticipation & Muscle Momentum:** Looks ahead into upcoming curves so the cursor slows naturally *before* corners, with autocorrelated AR(1) velocity rhythm and length-aware tempo (careful short details vs. sweeping long curves).
+    - **Ergonomic Pull Bias, Attention Clustering & Natural Transitions:** Traces outlines first (`Sketch outlines first`), favors comfortable top-left → bottom-right pull strokes within focal clusters, uses tangential pen-down press-in, airborne pen-lift follow-through coast (zero extra ink), and subtle multi-scale eye-glance pauses.
+    - **Optional Pure-C# Auto-Canny Sketch Contours:** `5×5` Gaussian + median `sigma = 0.33` edge contour tracing for B&W line-art.
+  - **Humanize Strength (`10%–100%`) & Fine-Tuning (`Min Len`, `Jitter`, `Pacing`, `Realistic overshoot & follow-through`):** Set `Jitter = 0.0` for crisp contour-following strokes or `1.0` for natural organic hand drift; tune all parameters directly in the **General** tab when Humanize is active.
 - **Auto-Save Settings, Profiles, Custom Hotkeys & Update Check (`v2.0`)**
   - **Auto-Saved Settings & Named Profiles:** Automatically saves all settings (mode, timing, stitching, background skip, hotkeys, Hex macro, and swatches) across restarts, plus built-in & custom **Config Profiles** (*Free Draw Full Color*, *Free Draw Sketch*, *MS Paint Turbo*).
   - **Upgraded Live Progress HUD & Skip-Layer Hotkey:** Displays a non-activating live progress bar, overall `%`, real-time remaining ETA (`48% · ~4m 15s left`), and a **Skip Current Layer** hotkey (`]` by default) to jump straight to the next color mid-draw.

@@ -420,6 +420,7 @@ public partial class MainWindow : Window
             HumanizeCannySketch = draw.HumanizeCannySketch,
             HumanizeJitterScale = draw.HumanizeJitterScale,
             HumanizeDelayScale = draw.HumanizeDelayScale,
+            HumanizeOvershoot = draw.HumanizeOvershoot,
             Algorithm = draw.Algorithm,
             SmartStitchStrokes = draw.SmartStitchStrokes,
             MaxStitchGapPx = draw.MaxStitchGapPx,
@@ -459,6 +460,7 @@ public partial class MainWindow : Window
         ApplyDrawMode(cfg.Mode, announce: false);
 
         HumanizeContourFirstCheck.IsChecked = cfg.HumanizeContourFirst;
+        HumanizeOvershootCheck.IsChecked = cfg.HumanizeOvershoot;
         HumanizeCannySketchCheck.IsChecked = cfg.HumanizeCannySketch;
         HumanizeMinLenInput.Text = Math.Clamp(cfg.HumanizeMinContourLength, 1, 20).ToString(CultureInfo.InvariantCulture);
         HumanizeJitterInput.Text = Math.Clamp(cfg.HumanizeJitterScale, 0.0, 2.0).ToString("0.0", CultureInfo.InvariantCulture);
@@ -1331,6 +1333,7 @@ public partial class MainWindow : Window
             Mode = _drawMode,
             HumanizeStrength = Math.Clamp(_humanizeStrengthPct / 100.0, 0.1, 1.0),
             HumanizeContourFirst = HumanizeContourFirstCheck.IsChecked == true,
+            HumanizeOvershoot = HumanizeOvershootCheck.IsChecked == true,
             HumanizeMinContourLength = minContourLen,
             HumanizeCannySketch = HumanizeCannySketchCheck.IsChecked == true,
             HumanizeJitterScale = jitterScale,

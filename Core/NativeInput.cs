@@ -81,7 +81,8 @@ public static class NativeInput
         int targetX,
         int targetY,
         double humanizeStrength = 0.5,
-        Random? rng = null)
+        Random? rng = null,
+        bool allowOvershoot = true)
     {
         var rand = rng ?? Random.Shared;
         double s = Math.Clamp(humanizeStrength, 0.1, 1.0);
@@ -92,13 +93,13 @@ public static class NativeInput
             start = new Vector2(cx, cy);
         }
 
-        var arc = StrokeEngine.BuildHumanizedArc(start, new Vector2(targetX, targetY), s, rand);
+        var arc = StrokeEngine.BuildHumanizedArc(start, new Vector2(targetX, targetY), s, rand, allowOvershoot);
         for (int i = 1; i < arc.Count; i++)
         {
             MoveTo((int)MathF.Round(arc[i].X), (int)MathF.Round(arc[i].Y));
             double u = arc.Count > 2 ? (i - 1) / (double)(arc.Count - 2) : 0.5;
-            double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
-            long ticks = (long)Math.Round((9_500.0 + 4_500.0 * edge) * (0.88 + rand.NextDouble() * 0.24));
+            double homingSlow = u > 0.65 ? (u - 0.65) * 2.6 : (u < 0.25 ? (0.25 - u) * 1.4 : 0.0);
+            long ticks = (long)Math.Round((8_800.0 + 5_500.0 * homingSlow) * (0.88 + rand.NextDouble() * 0.24));
             await WaitTicks(ticks);
         }
     }

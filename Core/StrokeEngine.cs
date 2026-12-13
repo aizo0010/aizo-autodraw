@@ -31,6 +31,7 @@ public class DrawSettings
     public bool HumanizeContourFirst { get; set; } = true;
     public int HumanizeMinContourLength { get; set; } = 4;
     public bool HumanizeCannySketch { get; set; } = false;
+    public bool HumanizeOvershoot { get; set; } = true;
     public double HumanizeJitterScale { get; set; } = 1.0;
     public double HumanizeDelayScale { get; set; } = 1.0;
     public long IntervalTicks { get; set; } = 10000;
@@ -1282,7 +1283,8 @@ public static class StrokeEngine
         Vector2 from,
         Vector2 to,
         double strength = 0.5,
-        Random? rng = null)
+        Random? rng = null,
+        bool allowOvershoot = true)
     {
         var delta = to - from;
         float dist = delta.Length();
@@ -1296,26 +1298,50 @@ public static class StrokeEngine
         Vector2 perp = new(-delta.Y / dist, delta.X / dist);
         float sign = rand.Next(2) == 0 ? 1f : -1f;
 
-        float minFraction = 0.06f + 0.06f * (float)s;
-        float maxFraction = 0.12f + 0.18f * (float)s;
+        float minFraction = 0.07f + 0.06f * (float)s;
+        float maxFraction = 0.13f + 0.17f * (float)s;
         float fraction = minFraction + (float)rand.NextDouble() * (maxFraction - minFraction);
         float maxAbsOffset = 20f + 55f * (float)s;
         float offset = MathF.Min(dist * fraction, maxAbsOffset);
 
-        float alongT = 0.35f + (float)rand.NextDouble() * 0.30f;
-        Vector2 control = Vector2.Lerp(from, to, alongT) + perp * (sign * offset);
+        // Cubic wrist-arc Bezier with optional Fitts's Law terminal submovement overshoot & visual homing
+        float along1 = 0.24f + (float)rand.NextDouble() * 0.12f;
+        Vector2 c1 = Vector2.Lerp(from, to, along1) + perp * (sign * offset);
+
+        bool doOvershoot = allowOvershoot && dist >= 45f && rand.NextDouble() < (0.45 + 0.30 * s);
+        float along2 = doOvershoot
+            ? (1.035f + (float)rand.NextDouble() * (0.025f + 0.030f * (float)s))
+            : (0.68f + (float)rand.NextDouble() * 0.14f);
+        float perp2Scale = doOvershoot
+            ? (0.22f + (float)rand.NextDouble() * 0.28f)
+            : (0.42f + (float)rand.NextDouble() * 0.30f);
+        Vector2 c2 = Vector2.Lerp(from, to, along2) + perp * (sign * offset * perp2Scale);
 
         var arc = new List<Vector2>(steps + 1) { from };
         for (int i = 1; i < steps; i++)
         {
             float u = i / (float)steps;
-            float t = 0.5f * (1f - MathF.Cos(MathF.PI * u)); // ease-in-out
+            // Asymmetric minimum-jerk velocity profile: brisk ballistic launch, longer gentle homing tail
+            float uw = MathF.Pow(u, 0.86f);
+            float t = uw * uw * uw * (10f + uw * (-15f + 6f * uw));
             float omt = 1f - t;
-            Vector2 pt = (omt * omt) * from + (2f * omt * t) * control + (t * t) * to;
+            float omt2 = omt * omt;
+            float t2 = t * t;
+            Vector2 pt = (omt2 * omt) * from
+                       + (3f * omt2 * t) * c1
+                       + (3f * omt * t2) * c2
+                       + (t2 * t) * to;
             arc.Add(pt);
         }
         arc.Add(to);
         return arc;
+    }
+
+    private static float NextGaussian(Random rand)
+    {
+        double u1 = Math.Max(1e-7, 1.0 - rand.NextDouble());
+        double u2 = rand.NextDouble();
+        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
     }
 
     public static List<Vector2> HumanizeStrokePath(
@@ -1331,58 +1357,208 @@ public static class StrokeEngine
             return new List<Vector2>(stroke);
 
         int count = stroke.Count;
+
+        // Step A: Corner-preserving pixel-staircase fairing (uses a 2-step macro chord so 1-px diagonal staircases smooth out while true geometric corners stay crisp)
+        var basePts = new Vector2[count];
+        basePts[0] = stroke[0];
+        basePts[count - 1] = stroke[count - 1];
+        for (int i = 1; i < count - 1; i++)
+        {
+            Vector2 vIn = stroke[i] - stroke[Math.Max(0, i - 2)];
+            Vector2 vOut = stroke[Math.Min(count - 1, i + 2)] - stroke[i];
+            float lenIn = vIn.Length();
+            float lenOut = vOut.Length();
+            double macroCf = (lenIn > 1e-4f && lenOut > 1e-4f)
+                ? (1.0 - Math.Clamp(Vector2.Dot(vIn / lenIn, vOut / lenOut), -1f, 1f)) * 0.5
+                : 0.0;
+
+            if (macroCf < 0.38
+                && Vector2.Distance(stroke[i - 1], stroke[i]) <= 2.5f
+                && Vector2.Distance(stroke[i], stroke[i + 1]) <= 2.5f)
+            {
+                basePts[i] = 0.22f * stroke[i - 1] + 0.56f * stroke[i] + 0.22f * stroke[i + 1];
+            }
+            else
+            {
+                basePts[i] = stroke[i];
+            }
+        }
+
         float[] cumLen = new float[count];
         cumLen[0] = 0f;
         for (int i = 1; i < count; i++)
-            cumLen[i] = cumLen[i - 1] + Vector2.Distance(stroke[i - 1], stroke[i]);
+            cumLen[i] = cumLen[i - 1] + Vector2.Distance(basePts[i - 1], basePts[i]);
 
         float totalLen = cumLen[count - 1];
         if (totalLen < 2f)
-            return new List<Vector2>(stroke);
+            return new List<Vector2>(basePts);
 
         var rand = rng ?? Random.Shared;
         double s = Math.Clamp(strength, 0.1, 1.0);
         float lenScale = MathF.Min(1f, totalLen / 18f);
-        float baseAmp = (float)((0.35 + 1.05 * s) * jScale) * (0.80f + 0.20f * (float)rand.NextDouble()) * lenScale;
+        float baseAmp = (float)((0.34 + 0.98 * s) * jScale) * (0.82f + 0.18f * (float)rand.NextDouble()) * lenScale;
 
-        float cycles = Math.Clamp(totalLen / 110f, 0.75f, 3.0f);
+        // Step B: Non-periodic Ornstein-Uhlenbeck postural wrist drift + 3-band inharmonic physiological micro-tremor
+        float[] ou = new float[count];
+        float state = 0f;
+        for (int i = 1; i < count - 1; i++)
+        {
+            state = 0.88f * state + 0.30f * NextGaussian(rand);
+            ou[i] = state;
+        }
+        // 3 passes of 3-tap Bartlett smoothing ensure C1 smoothness with zero jagged steps
+        float[] ouTmp = new float[count];
+        for (int pass = 0; pass < 3; pass++)
+        {
+            ouTmp[0] = 0f;
+            ouTmp[count - 1] = 0f;
+            for (int i = 1; i < count - 1; i++)
+                ouTmp[i] = 0.25f * ou[i - 1] + 0.50f * ou[i] + 0.25f * ou[i + 1];
+            Array.Copy(ouTmp, ou, count);
+        }
+        float maxOu = 0f;
+        for (int i = 1; i < count - 1; i++)
+        {
+            float a = MathF.Abs(ou[i]);
+            if (a > maxOu) maxOu = a;
+        }
+        if (maxOu > 1e-4f)
+        {
+            float inv = 1f / maxOu;
+            for (int i = 1; i < count - 1; i++)
+                ou[i] *= inv;
+        }
+
+        float cycles = Math.Clamp(totalLen / 115f, 0.70f, 2.8f);
         float sign = rand.Next(2) == 0 ? 1f : -1f;
         float phase1 = (float)(rand.NextDouble() * Math.PI * 2.0);
         float phase2 = (float)(rand.NextDouble() * Math.PI * 2.0);
+        float phase3 = (float)(rand.NextDouble() * Math.PI * 2.0);
 
         var result = new List<Vector2>(count) { stroke[0] };
         for (int i = 1; i < count - 1; i++)
         {
-            Vector2 tangent = stroke[i + 1] - stroke[i - 1];
+            Vector2 tangent = basePts[i + 1] - basePts[i - 1];
             float tLen = tangent.Length();
             if (tLen < 1e-4f)
             {
-                tangent = stroke[i] - stroke[i - 1];
+                tangent = basePts[i] - basePts[i - 1];
                 tLen = tangent.Length();
             }
             if (tLen < 1e-4f)
             {
-                tangent = stroke[i + 1] - stroke[i];
+                tangent = basePts[i + 1] - basePts[i];
                 tLen = tangent.Length();
             }
             if (tLen < 1e-4f)
             {
-                result.Add(stroke[i]);
+                result.Add(basePts[i]);
                 continue;
             }
 
             Vector2 perp = new(-tangent.Y / tLen, tangent.X / tLen);
             float u = cumLen[i] / totalLen;
-            float envelope = MathF.Sin(MathF.PI * u); // 0 at both endpoints, 1 in middle
-            float wave = 0.35f * sign
-                       + 0.45f * MathF.Sin(2f * MathF.PI * cycles * u + phase1)
-                       + 0.20f * MathF.Sin(2f * MathF.PI * (cycles * 1.7f) * u + phase2);
+            float envelope = MathF.Pow(MathF.Sin(MathF.PI * u), 0.85f);
+            float wave = Math.Clamp(
+                0.36f * ou[i]
+                + 0.16f * sign
+                + 0.28f * MathF.Sin(2f * MathF.PI * cycles * u + phase1)
+                + 0.13f * MathF.Sin(2f * MathF.PI * (cycles * 1.732f) * u + phase2)
+                + 0.07f * MathF.Sin(2f * MathF.PI * (cycles * 2.879f) * u + phase3),
+                -1f, 1f);
 
-            result.Add(stroke[i] + perp * (baseAmp * envelope * wave));
+            result.Add(basePts[i] + perp * (baseAmp * envelope * wave));
         }
 
         result.Add(stroke[count - 1]);
         return result;
+    }
+
+    public static double[] ComputeAnticipatoryCurvatureProfile(IReadOnlyList<Vector2> stroke)
+    {
+        if (stroke is null || stroke.Count == 0)
+            return Array.Empty<double>();
+
+        int n = stroke.Count;
+        var raw = new double[n];
+        for (int i = 1; i < n - 1; i++)
+            raw[i] = ComputeCornerFactor(stroke, i);
+
+        // Asymmetric Two-Thirds Power Law lookahead kernel: eyes anticipate corners 1..4 pts ahead, accelerate out 1..2 pts after
+        int[] offsets = { -2, -1, 0, 1, 2, 3, 4 };
+        double[] weights = { 0.07, 0.15, 0.30, 0.21, 0.14, 0.08, 0.05 };
+
+        var profile = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double sum = 0.0;
+            double wSum = 0.0;
+            for (int k = 0; k < offsets.Length; k++)
+            {
+                int idx = i + offsets[k];
+                if (idx >= 0 && idx < n)
+                {
+                    sum += raw[idx] * weights[k];
+                    wSum += weights[k];
+                }
+            }
+            double blended = wSum > 0.0 ? sum / wSum : 0.0;
+            profile[i] = Math.Clamp(Math.Max(blended, raw[i] * 0.78), 0.0, 1.0);
+        }
+
+        return profile;
+    }
+
+    public static long[] BuildHumanStrokeStepDelays(
+        IReadOnlyList<Vector2> stroke,
+        long baseDelayTicks,
+        double strength = 0.5,
+        double delayScale = 1.0,
+        Random? rng = null)
+    {
+        if (stroke is null || stroke.Count == 0)
+            return Array.Empty<long>();
+
+        int n = stroke.Count;
+        var delays = new long[n];
+        if (baseDelayTicks <= 0)
+            return delays;
+
+        var rand = rng ?? Random.Shared;
+        double s = Math.Clamp(strength, 0.1, 1.0);
+        double dScale = Math.Clamp(delayScale, 0.5, 2.0);
+        double[] curvature = ComputeAnticipatoryCurvatureProfile(stroke);
+
+        // Stroke-length biomechanics: short precision strokes (<22 pts) are drawn slower/more carefully than long sweeps
+        double lengthTempo = n < 22
+            ? 1.10 + 0.08 * s * (1.0 - n / 22.0)
+            : (n > 85 ? Math.Max(0.88, 1.0 - 0.08 * s) : 1.0);
+        // Subtle stroke-to-stroke personal tempo fluctuation
+        double strokeTempo = lengthTempo * (0.94 + rand.NextDouble() * 0.12);
+
+        // AR(1) autocorrelated muscle momentum state (smooth continuous tempo drift, not per-ms white noise)
+        double momentum = (rand.NextDouble() + rand.NextDouble() - 1.0) * (0.12 + 0.08 * s);
+        double noiseScale = 0.14 + 0.10 * s;
+
+        for (int i = 0; i < n; i++)
+        {
+            double u = n <= 1 ? 0.5 : i / (double)(n - 1);
+            // Asymmetric human wrist velocity profile: peak flow around u=0.44, gentle hesitation at launch & controlled brake into stop
+            double distFromPeak = u < 0.44 ? (0.44 - u) / 0.44 : (u - 0.44) / 0.56;
+            double edgeFactor = distFromPeak * distFromPeak;
+
+            double tri = rand.NextDouble() + rand.NextDouble() - 1.0;
+            momentum = 0.84 * momentum + 0.16 * (tri * noiseScale);
+
+            double midMul = 1.02 + 0.08 * s;
+            double edgeAdd = (0.34 + 0.34 * s) * edgeFactor;
+            double cornerAdd = (0.32 + 0.48 * s) * curvature[i];
+
+            double totalMul = Math.Clamp((midMul + edgeAdd + cornerAdd) * (1.0 + momentum) * strokeTempo * dScale, 0.45, 4.5);
+            delays[i] = Math.Max(500L, (long)Math.Round(baseDelayTicks * totalMul));
+        }
+
+        return delays;
     }
 
     public static double ComputeCornerFactor(IReadOnlyList<Vector2> stroke, int index)
@@ -1421,13 +1597,13 @@ public static class StrokeEngine
             ? 0.5
             : Math.Clamp(stepIndex / (double)(totalSteps - 1), 0.0, 1.0);
 
-        // Bell-curve speed profile: fluid through middle, naturally slower at launch & brake
-        double centered = 2.0 * u - 1.0;
-        double edgeFactor = centered * centered;
+        // Asymmetric bell-curve speed profile: peak flow slightly before midpoint (u=0.44), natural launch & landing slowdown
+        double distFromPeak = u < 0.44 ? (0.44 - u) / 0.44 : (u - 0.44) / 0.56;
+        double edgeFactor = distFromPeak * distFromPeak;
 
         double midMul = 1.05 + 0.08 * s;
         double edgeAdd = (0.35 + 0.35 * s) * edgeFactor;
-        double cornerAdd = (0.25 + 0.40 * s) * corner;
+        double cornerAdd = (0.28 + 0.42 * s) * corner;
 
         // Triangular jitter centered at 0 (~+/-20% natural variance)
         double jitterRange = 0.14 + 0.12 * s;
@@ -1505,9 +1681,24 @@ public static class StrokeEngine
         if (segments.Count == 0)
             return segments;
 
+        // Helper: right-handed ergonomic stroke direction prefers pulling top-to-bottom & left-to-right
+        static bool ShouldPreferReversedForErgonomics(List<Vector2> stroke, double strengthVal, Random rnd)
+        {
+            if (stroke.Count < 2) return false;
+            Vector2 span = stroke[^1] - stroke[0];
+            if (span.LengthSquared() < 9f)
+                return rnd.NextDouble() < 0.25;
+            float ergScore = span.Y * 0.65f + span.X * 0.35f;
+            bool forwardIsErgonomic = ergScore >= 0f;
+            double followErgonomicProb = 0.74 + 0.10 * strengthVal;
+            return forwardIsErgonomic
+                ? rnd.NextDouble() > followErgonomicProb
+                : rnd.NextDouble() < followErgonomicProb;
+        }
+
         if (segments.Count == 1)
         {
-            if (segments[0].Count >= 2 && rand.NextDouble() < 0.15 + 0.30 * s)
+            if (ShouldPreferReversedForErgonomics(segments[0], s, rand))
                 segments[0].Reverse();
             return segments;
         }
@@ -1523,55 +1714,61 @@ public static class StrokeEngine
         used[firstIdx] = true;
 
         var firstStroke = segments[firstIdx];
-        if (firstStroke.Count >= 2 && rand.NextDouble() < 0.15 + 0.30 * s)
+        if (ShouldPreferReversedForErgonomics(firstStroke, s, rand))
             firstStroke.Reverse();
 
         var ordered = new List<List<Vector2>>(segments.Count) { firstStroke };
         Vector2 curEnd = firstStroke[^1];
+        Vector2 regionAnchor = 0.5f * (firstStroke[0] + firstStroke[^1]);
 
-        // 3. Organic region-by-region ordering: pick among top 2-3 nearest (weighted toward closest)
-        double reverseChance = 0.12 + 0.16 * s;
-
+        // 3. Spatial attention clustering + ergonomic pull direction ordering
         for (int step = 1; step < segments.Count; step++)
         {
             int idx0 = -1, idx1 = -1, idx2 = -1;
-            float d0 = float.MaxValue, d1 = float.MaxValue, d2 = float.MaxValue;
+            float score0 = float.MaxValue, score1 = float.MaxValue, score2 = float.MaxValue;
+            float rawD0 = float.MaxValue, rawD1 = float.MaxValue, rawD2 = float.MaxValue;
             bool rev0 = false, rev1 = false, rev2 = false;
 
             for (int i = 0; i < segments.Count; i++)
             {
                 if (used[i]) continue;
                 var cand = segments[i];
-                float dStart = Vector2.DistanceSquared(curEnd, cand[0]);
-                float dEnd = Vector2.DistanceSquared(curEnd, cand[^1]);
+                float dStartSq = Vector2.DistanceSquared(curEnd, cand[0]);
+                float dEndSq = Vector2.DistanceSquared(curEnd, cand[^1]);
+                float dStart = MathF.Sqrt(dStartSq);
+                float dEnd = MathF.Sqrt(dEndSq);
                 bool prefRev = dEnd < dStart;
-                float bestD = prefRev ? dEnd : dStart;
+                float bestDist = prefRev ? dEnd : dStart;
 
-                if (bestD < d0)
+                // Blend cursor proximity + focal-region cohesion + subtle structural length priority inside local cluster
+                Vector2 mid = 0.5f * (cand[0] + cand[^1]);
+                float anchorDist = Vector2.Distance(regionAnchor, mid);
+                float lenBonus = bestDist < 85f ? MathF.Min(18f, cand.Count * 0.14f) : 0f;
+                float combinedScore = bestDist + 0.22f * anchorDist - lenBonus;
+
+                if (combinedScore < score0)
                 {
-                    idx2 = idx1; d2 = d1; rev2 = rev1;
-                    idx1 = idx0; d1 = d0; rev1 = rev0;
-                    idx0 = i; d0 = bestD; rev0 = prefRev;
+                    idx2 = idx1; score2 = score1; rawD2 = rawD1; rev2 = rev1;
+                    idx1 = idx0; score1 = score0; rawD1 = rawD0; rev1 = rev0;
+                    idx0 = i; score0 = combinedScore; rawD0 = bestDist; rev0 = prefRev;
                 }
-                else if (bestD < d1)
+                else if (combinedScore < score1)
                 {
-                    idx2 = idx1; d2 = d1; rev2 = rev1;
-                    idx1 = i; d1 = bestD; rev1 = prefRev;
+                    idx2 = idx1; score2 = score1; rawD2 = rawD1; rev2 = rev1;
+                    idx1 = i; score1 = combinedScore; rawD1 = bestDist; rev1 = prefRev;
                 }
-                else if (bestD < d2)
+                else if (combinedScore < score2)
                 {
-                    idx2 = i; d2 = bestD; rev2 = prefRev;
+                    idx2 = i; score2 = combinedScore; rawD2 = bestDist; rev2 = prefRev;
                 }
             }
 
             if (idx0 < 0) break;
 
-            float maxLocalDist = MathF.Max(45f, MathF.Sqrt(d0) * 3.0f);
-            float maxLocalDistSq = maxLocalDist * maxLocalDist;
-
+            float maxLocalDist = MathF.Max(48f, rawD0 * 2.8f);
             int candCount = 1;
-            if (idx1 >= 0 && d1 <= maxLocalDistSq) candCount = 2;
-            if (candCount == 2 && idx2 >= 0 && d2 <= maxLocalDistSq) candCount = 3;
+            if (idx1 >= 0 && rawD1 <= maxLocalDist) candCount = 2;
+            if (candCount == 2 && idx2 >= 0 && rawD2 <= maxLocalDist) candCount = 3;
 
             int chosenSlot = PickWeightedSlot(candCount, s, rand);
             int chosenIdx = chosenSlot == 0 ? idx0 : (chosenSlot == 1 ? idx1 : idx2);
@@ -1580,12 +1777,20 @@ public static class StrokeEngine
             used[chosenIdx] = true;
             var chosen = segments[chosenIdx];
 
-            // Occasionally reverse medium/short strokes for natural sketching flow
-            if (chosen.Count >= 2 &&
-                Vector2.Distance(chosen[0], chosen[^1]) < 160f &&
-                rand.NextDouble() < reverseChance)
+            // Apply ergonomic wrist-pull direction preference when endpoints are comparably distant or after a jump
+            if (chosen.Count >= 2)
             {
-                chosenRev = !chosenRev;
+                float ds = Vector2.Distance(curEnd, chosen[0]);
+                float de = Vector2.Distance(curEnd, chosen[^1]);
+                float nearDist = MathF.Min(ds, de);
+                if (MathF.Abs(ds - de) < 28f || nearDist > 50f)
+                {
+                    chosenRev = ShouldPreferReversedForErgonomics(chosen, s, rand);
+                }
+                else if (Vector2.Distance(chosen[0], chosen[^1]) < 150f && rand.NextDouble() < (0.10 + 0.14 * s))
+                {
+                    chosenRev = !chosenRev;
+                }
             }
 
             if (chosenRev)
@@ -1593,6 +1798,10 @@ public static class StrokeEngine
 
             ordered.Add(chosen);
             curEnd = chosen[^1];
+            Vector2 chosenMid = 0.5f * (chosen[0] + chosen[^1]);
+            regionAnchor = Vector2.Distance(regionAnchor, chosenMid) > 110f
+                ? chosenMid
+                : Vector2.Lerp(regionAnchor, chosenMid, 0.35f);
         }
 
         return ordered;
@@ -1840,7 +2049,7 @@ public static class StrokeEngine
 
             long baseStepTicks = Math.Max(1000L, settings.IntervalTicks);
             int strokesSincePause = 0;
-            int nextMicroPauseAt = isHumanize ? rng!.Next(12, 21) : int.MaxValue;
+            int nextMicroPauseAt = isHumanize ? rng!.Next(18, 31) : int.MaxValue;
 
             for (int sIdx = 0; sIdx < strokes.Count; sIdx++)
             {
@@ -1853,8 +2062,13 @@ public static class StrokeEngine
                     ? HumanizeStrokePath(rawStroke, strength, rng, jitterScale)
                     : rawStroke;
 
+                long[]? humanStepDelays = isHumanize
+                    ? BuildHumanStrokeStepDelays(stroke, baseStepTicks, strength, delayScale, rng)
+                    : null;
+
                 var sw = Stopwatch.StartNew();
                 bool isDown = false;
+                float lastJumpDist = 0f;
                 int bypassSplitAt = isHumanize ? rng!.Next(7200, 8001) : 8000;
 
                 for (int pIdx = 0; pIdx < stroke.Count; pIdx++)
@@ -1898,7 +2112,8 @@ public static class StrokeEngine
                         if (isHumanize)
                         {
                             float dist = Vector2.Distance(curPos, targetPos);
-                            var arc = BuildHumanizedArc(curPos, targetPos, strength, rng);
+                            lastJumpDist = dist;
+                            var arc = BuildHumanizedArc(curPos, targetPos, strength, rng, allowOvershoot: settings.HumanizeOvershoot);
                             int subSteps = dist < 25f ? 1 : (dist < 100f ? 2 : 3);
                             int totalMicro = Math.Max(1, (arc.Count - 1) * subSteps);
                             int microIdx = 0;
@@ -1915,8 +2130,8 @@ public static class StrokeEngine
                                         : Vector2.Lerp(segStart, segEnd, sub / (float)subSteps);
                                     NativeInput.MoveTo((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y));
                                     double u = totalMicro > 1 ? microIdx / (double)(totalMicro - 1) : 0.5;
-                                    double edge = (2.0 * u - 1.0) * (2.0 * u - 1.0);
-                                    long arcTick = (long)Math.Round((17_000.0 + 9_000.0 * edge) * (0.88 + rng!.NextDouble() * 0.24));
+                                    double homingSlow = u > 0.65 ? (u - 0.65) * 2.8 : (u < 0.25 ? (0.25 - u) * 1.6 : 0.0);
+                                    long arcTick = (long)Math.Round((15_500.0 + 11_000.0 * homingSlow) * (0.88 + rng!.NextDouble() * 0.24));
                                     await NativeInput.WaitTicks(arcTick);
                                     microIdx++;
                                 }
@@ -1924,16 +2139,36 @@ public static class StrokeEngine
 
                             if (_haltRequested || SkipCurrentLayerRequested) break;
 
-                            // Classic reliable mouse-down settle + 1px wake nudge for Roblox 60 Hz input loop
+                            // Fitts's Law distance-adaptive visual aiming settle before pressing pen down
+                            double aimSettleMs = dist < 20f
+                                ? (6.0 + rng!.NextDouble() * 7.0)
+                                : (dist < 100f ? (12.0 + rng!.NextDouble() * 12.0) : (22.0 + rng!.NextDouble() * 22.0));
                             NativeInput.MoveTo(x, y);
-                            await NativeInput.WaitMs(8.0 + rng!.NextDouble() * 6.0);
+                            await NativeInput.WaitMs(aimSettleMs);
                             NativeInput.MouseDown(right: false);
-                            await NativeInput.WaitMs(32.0 + rng.NextDouble() * 10.0);
+                            await NativeInput.WaitMs(30.0 + rng.NextDouble() * 12.0);
 
-                            NativeInput.MoveTo(Math.Max(0, x - 1), y);
+                            // Tangential 1-px press-in along initial stroke direction (replaces robotic due-west x-1 tick)
+                            int nudgeDx = 0, nudgeDy = 0;
+                            if (stroke.Count >= 2)
+                            {
+                                Vector2 initDir = stroke[Math.Min(2, stroke.Count - 1)] - stroke[0];
+                                float iLen = initDir.Length();
+                                if (iLen > 0.25f)
+                                {
+                                    nudgeDx = (int)MathF.Round(initDir.X / iLen);
+                                    nudgeDy = (int)MathF.Round(initDir.Y / iLen);
+                                }
+                            }
+                            if (nudgeDx == 0 && nudgeDy == 0)
+                            {
+                                nudgeDx = rng.Next(2) == 0 ? 1 : -1;
+                                nudgeDy = rng.Next(-1, 2);
+                            }
+                            NativeInput.MoveTo(Math.Max(0, x + nudgeDx), Math.Max(0, y + nudgeDy));
                             await NativeInput.WaitMs(5.0 + rng.NextDouble() * 4.0);
                             NativeInput.MoveTo(x, y);
-                            await NativeInput.WaitMs(5.0 + rng.NextDouble() * 4.0);
+                            await NativeInput.WaitMs(4.0 + rng.NextDouble() * 4.0);
                         }
                         else
                         {
@@ -2000,9 +2235,7 @@ public static class StrokeEngine
                     NativeInput.MoveTo(x, y);
                     if (isHumanize)
                     {
-                        double cornerFactor = ComputeCornerFactor(stroke, pIdx);
-                        long humanTicks = ComputeHumanStepDelayTicks(baseStepTicks, pIdx, stroke.Count, cornerFactor, strength, rng, delayScale);
-                        await NativeInput.WaitTicks(humanTicks);
+                        await NativeInput.WaitTicks(humanStepDelays![pIdx]);
                     }
                     else
                     {
@@ -2013,8 +2246,31 @@ public static class StrokeEngine
                 if (isHumanize)
                 {
                     if (!_haltRequested && !SkipCurrentLayerRequested)
-                        await NativeInput.WaitMs(18.0 + rng!.NextDouble() * 6.0);
+                    {
+                        double endCorner = stroke.Count >= 3 ? ComputeCornerFactor(stroke, stroke.Count - 2) : 0.0;
+                        double preUpMs = (endCorner > 0.35 ? 20.0 : 13.0) + rng!.NextDouble() * 9.0;
+                        await NativeInput.WaitMs(preUpMs);
+                    }
                     NativeInput.MouseUp(right: false);
+
+                    // Airborne wrist follow-through coast after pen lift (button UP -> zero stray ink, natural live cursor inertia)
+                    if (settings.HumanizeOvershoot && stroke.Count >= 12 && !_haltRequested && !SkipCurrentLayerRequested)
+                    {
+                        Vector2 exitVec = stroke[^1] - stroke[Math.Max(0, stroke.Count - 4)];
+                        float exitLen = exitVec.Length();
+                        if (exitLen > 0.5f)
+                        {
+                            Vector2 exitDir = exitVec / exitLen;
+                            float coastDist = (float)(2.0 + rng!.NextDouble() * (2.5 * strength));
+                            Vector2 liftOrigin = NativeInput.MousePos;
+                            for (int cStep = 1; cStep <= 2 && !_haltRequested && !SkipCurrentLayerRequested; cStep++)
+                            {
+                                Vector2 coastPt = liftOrigin + exitDir * (coastDist * (cStep / 2f));
+                                NativeInput.MoveTo(Math.Max(0, (int)MathF.Round(coastPt.X)), Math.Max(0, (int)MathF.Round(coastPt.Y)));
+                                await NativeInput.WaitMs(4.5 + rng.NextDouble() * 3.5);
+                            }
+                        }
+                    }
                 }
                 else
                 {
@@ -2055,10 +2311,25 @@ public static class StrokeEngine
                     strokesSincePause++;
                     if (strokesSincePause >= nextMicroPauseAt)
                     {
-                        double microPauseMs = 50.0 + rng!.NextDouble() * 80.0;
-                        await NativeInput.WaitMs(microPauseMs);
+                        // Periodic inspection / reference-glance pause with subtle airborne idle cursor breath
+                        double pauseMs = (130.0 + rng!.NextDouble() * (140.0 * strength)) * Math.Clamp(delayScale, 0.5, 1.6);
+                        await NativeInput.WaitMs(pauseMs * 0.45);
+                        if (settings.HumanizeOvershoot && !_haltRequested && !SkipCurrentLayerRequested)
+                        {
+                            Vector2 cur = NativeInput.MousePos;
+                            int bx = Math.Max(0, (int)MathF.Round(cur.X) + rng.Next(-2, 3));
+                            int by = Math.Max(0, (int)MathF.Round(cur.Y) + rng.Next(-2, 3));
+                            NativeInput.MoveTo(bx, by);
+                        }
+                        await NativeInput.WaitMs(pauseMs * 0.55);
                         strokesSincePause = 0;
-                        nextMicroPauseAt = rng.Next(12, 21);
+                        nextMicroPauseAt = rng.Next(18, 31);
+                    }
+                    else if (settings.HumanizeOvershoot && lastJumpDist > 95f && !settings.FreeDrawBypass)
+                    {
+                        // Brief cognitive saccade pause on large cross-canvas region jumps in fast/non-bypass mode
+                        double glanceMs = (60.0 + rng!.NextDouble() * 85.0) * Math.Clamp(delayScale, 0.5, 1.5);
+                        await NativeInput.WaitMs(glanceMs);
                     }
                 }
             }
